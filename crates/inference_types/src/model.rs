@@ -7,6 +7,7 @@ use crate::{InferenceConfig, SystemTelemetry, ValidationIssue};
 #[serde(rename_all = "lowercase")]
 pub enum ModelStatus {
     Stopped,
+    Starting,
     Running,
     Invalid,
 }
@@ -19,6 +20,8 @@ pub struct RunningProcess {
     pub pid: u32,
     pub port: u16,
     pub started_at_unix_secs: u64,
+    #[serde(default)]
+    pub ready: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent_logs: Vec<String>,
 }
@@ -92,6 +95,7 @@ pub struct SystemStatus {
     pub total_models: usize,
     pub valid_models: usize,
     pub invalid_models: usize,
+    pub starting_models: usize,
     pub running_models: usize,
     pub loaded_models: Vec<ModelEntry>,
     pub telemetry: SystemTelemetry,

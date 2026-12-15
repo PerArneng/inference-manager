@@ -132,9 +132,16 @@ fn check_source(path: &str, source: &str) -> Vec<String> {
         }
 
         for (pattern, instead) in FORBIDDEN_IMPORTS {
-            if (code.starts_with("use ") || code.contains(&format!("{pattern}::")))
-                && code.contains(pattern)
-            {
+            let matched = if pattern.ends_with("::") {
+                code.contains(pattern)
+            } else {
+                code.starts_with(&format!("use {pattern}::"))
+                    || code.starts_with(&format!("use {pattern};"))
+                    || code.starts_with(&format!("use {pattern} "))
+                    || code.starts_with(&format!("use ::{pattern}::"))
+                    || code.contains(&format!("{pattern}::"))
+            };
+            if matched {
                 violations.push(format!("{path}:{line_no}: {pattern} -> {instead}"));
             }
         }

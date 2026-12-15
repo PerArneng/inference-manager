@@ -6,7 +6,7 @@ use axum::body::Body;
 use http::{header, Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use inference_core::testing::{
-    FakeProcessRunner, FakeSystemMonitor, ManualClock, MemoryModelCatalog,
+    FakePortProbe, FakeProcessRunner, FakeSystemMonitor, ManualClock, MemoryModelCatalog,
 };
 use inference_core::{Engine, EngineEdges};
 use inference_types::{
@@ -94,6 +94,7 @@ fn make_engine() -> (Arc<Engine>, Arc<ManualClock>, Arc<FakeProcessRunner>) {
         catalog,
         process_runner: Arc::clone(&process_runner) as _,
         system_monitor,
+        port_probe: Arc::new(FakePortProbe::new()),
     }));
 
     (engine, clock, process_runner)
@@ -299,6 +300,7 @@ async fn internal_edge_failures_return_500_json() {
         catalog,
         process_runner,
         system_monitor,
+        port_probe: Arc::new(FakePortProbe::new()),
     }));
     let router = build_router(engine);
 

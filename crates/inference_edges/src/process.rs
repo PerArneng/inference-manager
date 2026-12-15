@@ -34,6 +34,7 @@ impl ManagedChild {
             pid: self.pid,
             port: self.port,
             started_at_unix_secs: self.started_at_unix_secs,
+            ready: false,
             recent_logs,
         }
     }

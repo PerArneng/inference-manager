@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::ApiError;
 use crate::mcp::build_mcp_service;
+use crate::ws::ws_handler;
 
 const INDEX_HTML: &str = include_str!("../assets/index.html");
 const PACKAGE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -50,6 +51,7 @@ pub fn build_router(engine: Arc<Engine>) -> Router {
         .route("/api/v1/telemetry", get(telemetry_handler))
         .route("/api/v1/validate", get(validate_handler))
         .route("/api/v1/schema", get(schema_handler))
+        .route("/api/v1/ws", get(ws_handler))
         .nest_service("/mcp", mcp_service)
         .with_state(engine)
 }

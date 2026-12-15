@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 use inference_core::{Engine, EngineEdges};
-use inference_edges::{FsModelCatalog, OsProcessRunner, OsSystemMonitor, SystemClock};
+use inference_edges::{
+    FsModelCatalog, OsProcessRunner, OsSystemMonitor, SystemClock, TcpPortProbe,
+};
 use inference_types::{DomainError, ModelEntry, Settings, ValidationReport};
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
@@ -108,12 +110,14 @@ fn build_engine(settings: &Settings) -> Arc<Engine> {
         settings.stop_timeout_secs,
     )));
     let system_monitor = Arc::new(OsSystemMonitor::new());
+    let port_probe = Arc::new(TcpPortProbe::new());
 
     Arc::new(Engine::new(EngineEdges {
         clock,
         catalog,
         process_runner,
         system_monitor,
+        port_probe,
     }))
 }
 

@@ -27,6 +27,7 @@
       --red-border: rgba(244, 63, 94, 0.35);
       --amber: #F59E0B;
       --amber-dim: rgba(245, 158, 11, 0.15);
+      --amber-border: rgba(245, 158, 11, 0.42);
       --sky: #38BDF8;
       --violet: #A78BFA;
       --radius-sm: 6px;
@@ -138,6 +139,12 @@
       border-color: var(--green-border);
     }
 
+    .status-badge.starting {
+      color: var(--amber);
+      background: var(--amber-dim);
+      border-color: var(--amber-border);
+    }
+
     .status-badge.offline {
       color: var(--red);
       background: var(--red-dim);
@@ -210,6 +217,12 @@
       border-color: var(--green);
     }
 
+    .btn-starting {
+      background: var(--amber-dim);
+      border-color: var(--amber-border);
+      color: var(--amber);
+    }
+
     .btn-stop {
       background: var(--red-dim);
       border-color: var(--red-border);
@@ -271,6 +284,7 @@
 
     .summary-value.accent { color: var(--accent); }
     .summary-value.green { color: var(--green); }
+    .summary-value.amber { color: var(--amber); }
     .summary-value.red { color: var(--red); }
 
     /* Section headers */
@@ -509,6 +523,10 @@
       transition: border-color 0.15s ease;
     }
 
+    .model-card.starting {
+      border-color: var(--amber-border);
+    }
+
     .model-card.running {
       border-color: var(--green-border);
     }
@@ -700,7 +718,7 @@
           <span id="service-status-text">Connecting...</span>
         </span>
         <span id="last-updated" class="refresh-meta">--:--:--</span>
-        <button id="toggle-refresh-btn" class="btn btn-accent" type="button">Auto-refresh: ON</button>
+        <button id="toggle-refresh-btn" class="btn btn-accent" type="button">Live: ON</button>
         <button id="refresh-now-btn" class="btn" type="button">Refresh</button>
       </div>
     </div>
@@ -711,6 +729,10 @@
       <div class="summary-card">
         <span class="summary-label">Running</span>
         <span id="stat-running" class="summary-value green">-</span>
+      </div>
+      <div class="summary-card">
+        <span class="summary-label">Starting</span>
+        <span id="stat-starting" class="summary-value amber">-</span>
       </div>
       <div class="summary-card">
         <span class="summary-label">Total Models</span>
@@ -746,6 +768,7 @@
           <input id="search-input" class="search-input" type="search" placeholder="Filter by name, id, apiType, port..." />
           <div class="filter-pills" role="tablist" aria-label="Filter models by status">
             <button class="filter-pill active" data-filter="all" type="button">All</button>
+            <button class="filter-pill" data-filter="starting" type="button">Starting</button>
             <button class="filter-pill" data-filter="running" type="button">Running</button>
             <button class="filter-pill" data-filter="stopped" type="button">Stopped</button>
             <button class="filter-pill" data-filter="invalid" type="button">Invalid</button>
@@ -762,10 +785,14 @@
 
   <script>
     (() => {
-      const REFRESH_MS = 3000;
+      const MIN_RECONNECT_MS = 1000;
+      const MAX_RECONNECT_MS = 10000;
       const state = {
-        autoRefresh: true,
-        timer: null,
+        liveEnabled: true,
+        ws: null,
+        reconnectTimer: null,
+        reconnectDelayMs: MIN_RECONNECT_MS,
+        intervalMs: 5000,
         filterStatus: "all",
         searchQuery: "",
         models: [],
@@ -781,6 +808,7 @@
         toggleRefresh: document.getElementById("toggle-refresh-btn"),
         refreshNow: document.getElementById("refresh-now-btn"),
         statRunning: document.getElementById("stat-running"),
+        statStarting: document.getElementById("stat-starting"),
         statTotal: document.getElementById("stat-total"),
         statValid: document.getElementById("stat-valid"),
         statInvalid: document.getElementById("stat-invalid"),
@@ -853,11 +881,12 @@
         setTimeout(() => node.remove(), 4500);
       }
 
-      function setOnlineState(online, label) {
-        el.serviceStatus.classList.toggle("online", online);
-        el.serviceStatus.classList.toggle("offline", !online);
+      function setConnectionBadge(mode, label) {
+        el.serviceStatus.classList.toggle("online", mode === "online");
+        el.serviceStatus.classList.toggle("starting", mode === "starting");
+        el.serviceStatus.classList.toggle("offline", mode === "offline");
         const dot = el.serviceStatus.querySelector(".dot");
-        if (dot) dot.classList.toggle("pulse", online);
+        if (dot) dot.classList.toggle("pulse", mode === "online" || mode === "starting");
         el.serviceStatusText.textContent = label;
       }
 
@@ -1031,12 +1060,15 @@
         el.modelsList.innerHTML = filtered.map((m) => {
           const cfg = m.config || {};
           const displayName = cfg.name || m.id;
+          const isStarting = m.status === "starting";
           const isRunning = m.status === "running";
           const isInvalid = m.status === "invalid";
           const isBusy = state.busyIds.has(m.id);
 
           let statusPill = `<span class="tag">Stopped</span>`;
-          if (isRunning) {
+          if (isStarting) {
+            statusPill = `<span class="tag tag-amber"><span class="dot pulse"></span>Starting...</span>`;
+          } else if (isRunning) {
             statusPill = `<span class="tag tag-green"><span class="dot pulse"></span>Running</span>`;
           } else if (isInvalid) {
             statusPill = `<span class="tag tag-red">Invalid</span>`;
@@ -1049,7 +1081,7 @@
           if (cfg.port) {
             metaTags.push(`<span class="tag">:${escapeHtml(cfg.port)}</span>`);
           }
-          if (isRunning && m.process) {
+          if ((isRunning || isStarting) && m.process) {
             metaTags.push(`<span class="tag">PID ${escapeHtml(m.process.pid)}</span>`);
             if (typeof m.uptimeSecs === "number") {
               metaTags.push(`<span class="tag">Up ${escapeHtml(formatUptime(m.uptimeSecs))}</span>`);
@@ -1078,9 +1110,17 @@
             </details>
           ` : "";
 
-          const actionBtn = isRunning
-            ? `<button class="btn btn-stop" type="button" data-action="stop" data-id="${escapeHtml(m.id)}" ${isBusy ? "disabled" : ""}>${isBusy ? "Stopping..." : "Stop"}</button>`
-            : `<button class="btn btn-start" type="button" data-action="start" data-id="${escapeHtml(m.id)}" ${isInvalid || isBusy ? "disabled" : ""}>${isBusy ? "Starting..." : "Start"}</button>`;
+          let actionBtn = "";
+          if (isStarting) {
+            actionBtn = `
+              <button class="btn btn-starting" type="button" disabled>Starting...</button>
+              <button class="btn btn-stop" type="button" data-action="stop" data-id="${escapeHtml(m.id)}" ${isBusy ? "disabled" : ""}>${isBusy ? "Stopping..." : "Stop"}</button>
+            `;
+          } else if (isRunning) {
+            actionBtn = `<button class="btn btn-stop" type="button" data-action="stop" data-id="${escapeHtml(m.id)}" ${isBusy ? "disabled" : ""}>${isBusy ? "Stopping..." : "Stop"}</button>`;
+          } else {
+            actionBtn = `<button class="btn btn-start" type="button" data-action="start" data-id="${escapeHtml(m.id)}" ${isInvalid || isBusy ? "disabled" : ""}>${isBusy ? "Starting..." : "Start"}</button>`;
+          }
 
           return `
             <article class="model-card ${escapeHtml(m.status)}">
@@ -1121,34 +1161,144 @@
         return data;
       }
 
-      async function refreshAll() {
+      function applySnapshot(version, status, models, intervalMs) {
+        if (version) {
+          el.version.textContent = `v${version}`;
+        }
+
+        state.status = status;
+        state.models = Array.isArray(models) ? models : [];
+        if (typeof intervalMs === "number" && intervalMs > 0) {
+          state.intervalMs = intervalMs;
+        }
+
+        el.statRunning.textContent = String(status.runningModels ?? 0);
+        el.statStarting.textContent = String(status.startingModels ?? 0);
+        el.statTotal.textContent = String(status.totalModels ?? state.models.length);
+        el.statValid.textContent = String(status.validModels ?? 0);
+        el.statInvalid.textContent = String(status.invalidModels ?? 0);
+        el.statGpus.textContent = String(status.telemetry?.gpus?.length ?? 0);
+
+        renderHardware(status.telemetry);
+        renderModels();
+        el.lastUpdated.textContent = new Date().toLocaleTimeString();
+
+        if (!state.liveEnabled) {
+          setConnectionBadge("paused", "Paused");
+        } else {
+          const secs = Math.max(1, Math.round(state.intervalMs / 1000));
+          const isFast = state.intervalMs <= 1000;
+          setConnectionBadge(isFast ? "starting" : "online", `Live \u00b7 ${secs}s`);
+        }
+      }
+
+      async function refreshAllRest() {
         try {
           const [health, status, models] = await Promise.all([
             fetchJson("/api/v1/health"),
             fetchJson("/api/v1/status"),
             fetchJson("/api/v1/models"),
           ]);
-
-          if (health && health.version) {
-            el.version.textContent = `v${health.version}`;
-          }
-
-          state.status = status;
-          state.models = Array.isArray(models) ? models : [];
-
-          el.statRunning.textContent = String(status.runningModels ?? 0);
-          el.statTotal.textContent = String(status.totalModels ?? state.models.length);
-          el.statValid.textContent = String(status.validModels ?? 0);
-          el.statInvalid.textContent = String(status.invalidModels ?? 0);
-          el.statGpus.textContent = String(status.telemetry?.gpus?.length ?? 0);
-
-          renderHardware(status.telemetry);
-          renderModels();
-          setOnlineState(true, "Online");
-          el.lastUpdated.textContent = new Date().toLocaleTimeString();
+          const intervalMs = (status.startingModels ?? 0) > 0 ? 1000 : 5000;
+          applySnapshot(health?.version, status, models, intervalMs);
         } catch (err) {
-          setOnlineState(false, "Disconnected");
+          setConnectionBadge("offline", "Disconnected");
         }
+      }
+
+      function requestRefresh() {
+        if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+          state.ws.send("refresh");
+        } else {
+          refreshAllRest();
+        }
+      }
+
+      function clearReconnectTimer() {
+        if (state.reconnectTimer) {
+          clearTimeout(state.reconnectTimer);
+          state.reconnectTimer = null;
+        }
+      }
+
+      function disconnectWebSocket() {
+        clearReconnectTimer();
+        if (state.ws) {
+          const socket = state.ws;
+          state.ws = null;
+          socket.onopen = null;
+          socket.onmessage = null;
+          socket.onerror = null;
+          socket.onclose = null;
+          if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) {
+            socket.close();
+          }
+        }
+      }
+
+      function scheduleReconnect() {
+        if (!state.liveEnabled) return;
+        clearReconnectTimer();
+        const delay = state.reconnectDelayMs;
+        state.reconnectDelayMs = Math.min(MAX_RECONNECT_MS, state.reconnectDelayMs * 2);
+        state.reconnectTimer = setTimeout(() => {
+          state.reconnectTimer = null;
+          connectWebSocket();
+        }, delay);
+      }
+
+      function connectWebSocket() {
+        disconnectWebSocket();
+        if (!state.liveEnabled) {
+          setConnectionBadge("paused", "Paused");
+          return;
+        }
+
+        if (typeof WebSocket === "undefined") {
+          refreshAllRest();
+          return;
+        }
+
+        const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+        const wsUrl = `${protocol}//${window.location.host}/api/v1/ws`;
+        setConnectionBadge("paused", "Connecting...");
+
+        const socket = new WebSocket(wsUrl);
+        state.ws = socket;
+
+        socket.onopen = () => {
+          state.reconnectDelayMs = MIN_RECONNECT_MS;
+        };
+
+        socket.onmessage = (event) => {
+          try {
+            const payload = JSON.parse(event.data);
+            if (payload && payload.type === "snapshot") {
+              state.reconnectDelayMs = MIN_RECONNECT_MS;
+              applySnapshot(payload.version, payload.status, payload.models, payload.intervalMs);
+            } else if (payload && payload.type === "error") {
+              showToast(`Live update error: ${payload.message || "unknown error"}`, "error");
+            }
+          } catch (_) {}
+        };
+
+        socket.onerror = () => {
+          if (state.liveEnabled) {
+            setConnectionBadge("offline", "Reconnecting...");
+          }
+        };
+
+        socket.onclose = () => {
+          if (state.ws === socket) {
+            state.ws = null;
+          }
+          if (state.liveEnabled) {
+            setConnectionBadge("offline", "Reconnecting...");
+            scheduleReconnect();
+          } else {
+            setConnectionBadge("paused", "Paused");
+          }
+        };
       }
 
       async function handleModelAction(id, action) {
@@ -1158,8 +1308,8 @@
         try {
           const encoded = encodeURIComponent(id);
           await fetchJson(`/api/v1/models/${encoded}/${action}`, { method: "POST" });
-          showToast(action === "start" ? `Started ${id}` : `Stopped ${id}`, "success");
-          await refreshAll();
+          showToast(action === "start" ? `Starting ${id}...` : `Stopped ${id}`, "success");
+          requestRefresh();
         } catch (err) {
           showToast(`Failed to ${action} ${id}: ${err.message}`, "error");
         } finally {
@@ -1168,22 +1318,21 @@
         }
       }
 
-      function scheduleRefresh() {
-        if (state.timer) clearInterval(state.timer);
-        if (state.autoRefresh) {
-          state.timer = setInterval(refreshAll, REFRESH_MS);
-        }
-      }
-
       el.toggleRefresh.addEventListener("click", () => {
-        state.autoRefresh = !state.autoRefresh;
-        el.toggleRefresh.textContent = `Auto-refresh: ${state.autoRefresh ? "ON" : "OFF"}`;
-        el.toggleRefresh.classList.toggle("btn-accent", state.autoRefresh);
-        scheduleRefresh();
+        state.liveEnabled = !state.liveEnabled;
+        el.toggleRefresh.textContent = `Live: ${state.liveEnabled ? "ON" : "OFF"}`;
+        el.toggleRefresh.classList.toggle("btn-accent", state.liveEnabled);
+        if (state.liveEnabled) {
+          state.reconnectDelayMs = MIN_RECONNECT_MS;
+          connectWebSocket();
+        } else {
+          disconnectWebSocket();
+          setConnectionBadge("paused", "Paused");
+        }
       });
 
       el.refreshNow.addEventListener("click", () => {
-        refreshAll();
+        requestRefresh();
       });
 
       el.searchInput.addEventListener("input", (ev) => {
@@ -1210,8 +1359,7 @@
         }
       });
 
-      refreshAll();
-      scheduleRefresh();
+      connectWebSocket();
     })();
   </script>
 </body>

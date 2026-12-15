@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use inference_core::testing::{
-    FakeProcessRunner, FakeSystemMonitor, ManualClock, MemoryModelCatalog,
+    FakePortProbe, FakeProcessRunner, FakeSystemMonitor, ManualClock, MemoryModelCatalog,
 };
 use inference_core::{Engine, EngineEdges};
 use inference_types::{DomainError, GpuInfo, GpuVendor, MemoryInfo, ModelStatus};
@@ -76,12 +76,14 @@ fn make_engine() -> (Engine, Arc<ManualClock>, Arc<FakeProcessRunner>) {
         swap_used_bytes: 0,
     };
     let system_monitor = Arc::new(FakeSystemMonitor::new(gpus, memory));
+    let port_probe = Arc::new(FakePortProbe::new());
 
     let engine = Engine::new(EngineEdges {
         clock: clock.clone(),
         catalog,
         process_runner: process_runner.clone(),
         system_monitor,
+        port_probe,
     });
 
     (engine, clock, process_runner)
@@ -216,9 +218,87 @@ fn returns_telemetry_and_combined_status_with_injected_clock() {
     assert_eq!(status.total_models, 4);
     assert_eq!(status.valid_models, 3);
     assert_eq!(status.invalid_models, 1);
+    assert_eq!(status.starting_models, 0);
     assert_eq!(status.running_models, 1);
     assert_eq!(status.loaded_models.len(), 1);
     assert_eq!(status.telemetry.collected_at_unix_secs, 1_700_000_015);
+}
+
+#[test]
+fn transitions_from_stopped_to_starting_to_running_as_port_becomes_ready() {
+    let clock = Arc::new(ManualClock::new(1_700_000_000));
+    let catalog = Arc::new(
+        MemoryModelCatalog::default()
+            .with_yaml("model-a", MODEL_A_YAML)
+            .with_yaml("model-c", MODEL_C_OTHER_PORT_YAML),
+    );
+    let process_runner = Arc::new(FakeProcessRunner::new());
+    let system_monitor = Arc::new(FakeSystemMonitor::default());
+    let port_probe = Arc::new(FakePortProbe::unready());
+
+    let engine = Engine::new(EngineEdges {
+        clock: clock.clone(),
+        catalog,
+        process_runner,
+        system_monitor,
+        port_probe: port_probe.clone(),
+    });
+
+    // Initially stopped.
+    let before = engine.get_model("model-a").expect("get model-a before");
+    assert_eq!(before.status, ModelStatus::Stopped);
+    assert!(before.process.is_none());
+
+    // Start while port 7331 is not yet accepting connections -> Starting.
+    let started = engine.start_model("model-a").expect("start model-a");
+    assert!(!started.ready);
+    clock.advance(3);
+
+    let starting = engine.get_model("model-a").expect("get starting model-a");
+    assert_eq!(starting.status, ModelStatus::Starting);
+    assert_eq!(starting.uptime_secs, Some(3));
+    assert_eq!(starting.process.as_ref().map(|p| p.ready), Some(false));
+
+    let status_starting = engine.status().expect("status while starting");
+    assert_eq!(status_starting.starting_models, 1);
+    assert_eq!(status_starting.running_models, 0);
+    assert_eq!(status_starting.loaded_models.len(), 1);
+    assert_eq!(
+        status_starting.loaded_models[0].status,
+        ModelStatus::Starting
+    );
+
+    // Flip port 7331 to ready -> Running.
+    port_probe.set_ready(7331, true);
+    clock.advance(5);
+
+    let running = engine.get_model("model-a").expect("get running model-a");
+    assert_eq!(running.status, ModelStatus::Running);
+    assert_eq!(running.uptime_secs, Some(8));
+    assert_eq!(running.process.as_ref().map(|p| p.ready), Some(true));
+
+    let status_running = engine.status().expect("status once running");
+    assert_eq!(status_running.starting_models, 0);
+    assert_eq!(status_running.running_models, 1);
+    assert_eq!(status_running.loaded_models.len(), 1);
+    assert_eq!(status_running.loaded_models[0].status, ModelStatus::Running);
+
+    // Stopping a model while it is still starting is allowed.
+    engine.start_model("model-c").expect("start model-c");
+    assert_eq!(
+        engine.get_model("model-c").expect("get model-c").status,
+        ModelStatus::Starting
+    );
+    engine
+        .stop_model("model-c")
+        .expect("cancel starting model-c");
+    assert_eq!(
+        engine
+            .get_model("model-c")
+            .expect("get stopped model-c")
+            .status,
+        ModelStatus::Stopped
+    );
 }
 
 #[test]
@@ -229,6 +309,7 @@ fn propagates_edge_errors_cleanly() {
         catalog: Arc::new(MemoryModelCatalog::failing("disk offline")),
         process_runner: Arc::new(FakeProcessRunner::new()),
         system_monitor: Arc::new(FakeSystemMonitor::failing("gpu driver unavailable")),
+        port_probe: Arc::new(FakePortProbe::new()),
     });
 
     assert_eq!(

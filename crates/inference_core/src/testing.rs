@@ -6,7 +6,9 @@ use inference_types::{
     DomainError, GpuInfo, InferenceConfig, MemoryInfo, ModelEntry, RunningProcess, SystemTelemetry,
 };
 
-use crate::{validate_inference_yaml, Clock, ModelCatalog, ProcessRunner, SystemMonitor};
+use crate::{
+    validate_inference_yaml, Clock, ModelCatalog, PortProbe, ProcessRunner, SystemMonitor,
+};
 
 /// Deterministic in-memory [`Clock`] for tests.
 #[derive(Debug)]
@@ -195,6 +197,7 @@ impl ProcessRunner for FakeProcessRunner {
             pid,
             port: config.port,
             started_at_unix_secs,
+            ready: false,
             recent_logs: Vec::new(),
         };
         guard.running.insert(entry.id.clone(), proc.clone());
@@ -287,5 +290,66 @@ impl SystemMonitor for FakeSystemMonitor {
             gpus,
             memory,
         })
+    }
+}
+
+/// Configurable in-memory [`PortProbe`] for unit and integration tests.
+///
+/// Defaults to reporting every port as ready (`true`) so existing lifecycle tests
+/// observe immediate `Running` state; use [`FakePortProbe::unready`] or
+/// [`FakePortProbe::set_ready`] to simulate startup readiness transitions.
+#[derive(Debug)]
+pub struct FakePortProbe {
+    default_ready: bool,
+    overrides: Mutex<BTreeMap<u16, bool>>,
+}
+
+impl Default for FakePortProbe {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FakePortProbe {
+    /// Construct a probe that defaults to `true` (ready) for all ports.
+    pub fn new() -> Self {
+        Self::with_default(true)
+    }
+
+    /// Construct a probe that defaults to `false` (not yet ready) for all ports.
+    pub fn unready() -> Self {
+        Self::with_default(false)
+    }
+
+    /// Construct a probe with an explicit default readiness value.
+    pub fn with_default(default_ready: bool) -> Self {
+        Self {
+            default_ready,
+            overrides: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    /// Override readiness for a specific port.
+    pub fn set_ready(&self, port: u16, ready: bool) {
+        if let Ok(mut guard) = self.overrides.lock() {
+            guard.insert(port, ready);
+        }
+    }
+
+    /// Remove any per-port override so `port` falls back to the default.
+    pub fn clear_override(&self, port: u16) {
+        if let Ok(mut guard) = self.overrides.lock() {
+            guard.remove(&port);
+        }
+    }
+}
+
+impl PortProbe for FakePortProbe {
+    fn is_ready(&self, port: u16) -> bool {
+        self.overrides
+            .lock()
+            .ok()
+            .and_then(|guard| guard.get(&port).copied())
+            .unwrap_or(self.default_ready)
     }
 }

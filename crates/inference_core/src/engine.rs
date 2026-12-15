@@ -7,7 +7,7 @@ use inference_types::{
 };
 use tracing::{info, warn};
 
-use crate::{schema_json, Clock, ModelCatalog, ProcessRunner, SystemMonitor};
+use crate::{schema_json, Clock, ModelCatalog, PortProbe, ProcessRunner, SystemMonitor};
 
 /// Injected edge collaborators required to construct an [`Engine`].
 pub struct EngineEdges {
@@ -15,6 +15,7 @@ pub struct EngineEdges {
     pub catalog: Arc<dyn ModelCatalog>,
     pub process_runner: Arc<dyn ProcessRunner>,
     pub system_monitor: Arc<dyn SystemMonitor>,
+    pub port_probe: Arc<dyn PortProbe>,
 }
 
 /// Single core facade coordinating model catalog discovery, validation,
@@ -48,7 +49,7 @@ impl Engine {
             .into_iter()
             .map(|entry| {
                 let proc = running_by_id.get(&entry.id);
-                enrich_model_entry(entry, proc, now)
+                enrich_model_entry(entry, proc, self.edges.port_probe.as_ref(), now)
             })
             .collect())
     }
@@ -64,7 +65,12 @@ impl Engine {
         let running = self.edges.process_runner.get_running(id)?;
         let now = self.edges.clock.now_unix_secs();
 
-        Ok(enrich_model_entry(entry, running.as_ref(), now))
+        Ok(enrich_model_entry(
+            entry,
+            running.as_ref(),
+            self.edges.port_probe.as_ref(),
+            now,
+        ))
     }
 
     /// Validate all discovered `inference.yaml` entries and return a structured report.
@@ -133,11 +139,12 @@ impl Engine {
         }
 
         let started_at = self.edges.clock.now_unix_secs();
-        let proc = self
+        let mut proc = self
             .edges
             .process_runner
             .start(&entry, config, started_at)?;
-        info!(model_id = %id, pid = proc.pid, port = proc.port, "started inference model");
+        proc.ready = self.edges.port_probe.is_ready(proc.port);
+        info!(model_id = %id, pid = proc.pid, port = proc.port, ready = proc.ready, "started inference model");
         Ok(proc)
     }
 
@@ -152,12 +159,12 @@ impl Engine {
         Ok(())
     }
 
-    /// Return only currently loaded/running models.
+    /// Return currently active (starting or running) models.
     pub fn loaded_models(&self) -> Result<Vec<ModelEntry>, DomainError> {
         let models = self.list_models()?;
         Ok(models
             .into_iter()
-            .filter(|m| m.status == ModelStatus::Running)
+            .filter(|m| matches!(m.status, ModelStatus::Starting | ModelStatus::Running))
             .collect())
     }
 
@@ -169,26 +176,42 @@ impl Engine {
 
     /// Capture a combined status snapshot of catalog counts, loaded models, and telemetry.
     pub fn status(&self) -> Result<SystemStatus, DomainError> {
+        let (status, _) = self.snapshot()?;
+        Ok(status)
+    }
+
+    /// Capture a consistent `(SystemStatus, Vec<ModelEntry>)` snapshot in a single pass.
+    pub fn snapshot(&self) -> Result<(SystemStatus, Vec<ModelEntry>), DomainError> {
         let models = self.list_models()?;
         let telemetry = self.telemetry()?;
 
         let total_models = models.len();
         let valid_models = models.iter().filter(|m| m.valid).count();
         let invalid_models = total_models.saturating_sub(valid_models);
-        let loaded_models: Vec<ModelEntry> = models
-            .into_iter()
+        let starting_models = models
+            .iter()
+            .filter(|m| m.status == ModelStatus::Starting)
+            .count();
+        let running_models = models
+            .iter()
             .filter(|m| m.status == ModelStatus::Running)
+            .count();
+        let loaded_models: Vec<ModelEntry> = models
+            .iter()
+            .filter(|m| matches!(m.status, ModelStatus::Starting | ModelStatus::Running))
+            .cloned()
             .collect();
-        let running_models = loaded_models.len();
 
-        Ok(SystemStatus {
+        let status = SystemStatus {
             total_models,
             valid_models,
             invalid_models,
+            starting_models,
             running_models,
             loaded_models,
             telemetry,
-        })
+        };
+        Ok((status, models))
     }
 
     /// Gracefully stop all managed child processes.
@@ -200,12 +223,20 @@ impl Engine {
 fn enrich_model_entry(
     mut entry: ModelEntry,
     running: Option<&RunningProcess>,
+    port_probe: &dyn PortProbe,
     now_unix_secs: u64,
 ) -> ModelEntry {
     if let Some(proc) = running {
-        entry.status = ModelStatus::Running;
+        let ready = port_probe.is_ready(proc.port);
+        let mut enriched_proc = proc.clone();
+        enriched_proc.ready = ready;
+        entry.status = if ready {
+            ModelStatus::Running
+        } else {
+            ModelStatus::Starting
+        };
         entry.uptime_secs = Some(now_unix_secs.saturating_sub(proc.started_at_unix_secs));
-        entry.process = Some(proc.clone());
+        entry.process = Some(enriched_proc);
     } else if !entry.valid {
         entry.status = ModelStatus::Invalid;
         entry.process = None;
