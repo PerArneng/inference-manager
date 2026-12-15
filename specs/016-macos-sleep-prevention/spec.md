@@ -51,4 +51,4 @@ Keep always-on macOS (Apple Silicon) inference hosts awake and reachable on the 
 - Preventing display sleep (`-d`) by default (headless servers do not need displays kept lit; can be added later if needed).
 
 ## Result
-(Filled in when the spec moves to done or dropped: what was built, decisions, numbers, follow-ups.)
+Dropped: created in this repository by mistake; host-level macOS sleep prevention is handled outside `inference-manager` by host provisioning.
