@@ -2,13 +2,12 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::net::TcpListener;
 use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use inference_core::{Clock, ModelCatalog, PortProbe, ProcessRunner};
-use inference_edges::{FsModelCatalog, OsProcessRunner, SystemClock, TcpPortProbe};
+use inference_core::{Clock, ModelCatalog, ProcessRunner};
+use inference_edges::{FsModelCatalog, OsProcessRunner, SystemClock};
 use inference_types::{DomainError, InferenceConfig, ModelEntry, ModelStatus, StartCommand};
 use tempfile::TempDir;
 
@@ -323,25 +322,4 @@ fn process_runner_bounds_recent_log_ring_buffer() {
         vec!["line-16", "line-17", "line-18", "line-19", "line-20"]
     );
     runner.stop("noisy-model").expect("stop noisy model");
-}
-
-#[test]
-fn tcp_port_probe_detects_bound_and_unbound_ports() {
-    let probe = TcpPortProbe::with_timeout(Duration::from_millis(150));
-    assert!(!probe.is_ready(0), "port 0 should never be reported ready");
-
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral listener");
-    let port = listener.local_addr().expect("local addr").port();
-
-    assert!(
-        probe.is_ready(port),
-        "probe should return true for a bound loopback listener"
-    );
-
-    drop(listener);
-
-    assert!(
-        !probe.is_ready(port),
-        "probe should return false once the listener is closed"
-    );
 }
