@@ -81,6 +81,11 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
       - name: Resolve release tag
         id: meta
         env:
@@ -102,11 +107,38 @@ jobs:
           sha256sum *.tar.gz > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
+      - name: Generate release notes
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          NOTES="dist/RELEASE_NOTES.md"
+          : > "${NOTES}"
+
+          # Include annotated tag body if it contains more than a generic "Release <tag>" line.
+          TAG_MSG="$(git for-each-ref "refs/tags/${TAG}" --format='%(contents)' | sed '/^[[:space:]]*$/d' || true)"
+          if [ -n "${TAG_MSG}" ] && [ "${TAG_MSG}" != "Release ${TAG}" ] && [ "${TAG_MSG}" != "${TAG}" ]; then
+            printf '%s\n\n' "${TAG_MSG}" >> "${NOTES}"
+          fi
+
+          PREV_TAG="$(git tag --list 'v*' --sort=-v:refname | awk -v cur="${TAG}" 'found { print; exit } $0 == cur { found = 1 }')"
+
+          echo "### Changes" >> "${NOTES}"
+          if [ -n "${PREV_TAG}" ]; then
+            git log --no-merges --pretty=format:'- %s (%h)' "${PREV_TAG}..${TAG}" >> "${NOTES}"
+            printf '\n\n**Full Changelog**: https://github.com/%s/compare/%s...%s\n' "${REPO}" "${PREV_TAG}" "${TAG}" >> "${NOTES}"
+          else
+            git log --no-merges --pretty=format:'- %s (%h)' "${TAG}" >> "${NOTES}"
+            printf '\n\n**Full Changelog**: https://github.com/%s/commits/%s\n' "${REPO}" "${TAG}" >> "${NOTES}"
+          fi
+
+          cat "${NOTES}"
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
-          generate_release_notes: true
+          body_path: dist/RELEASE_NOTES.md
           files: |
             dist/*.tar.gz
             dist/SHA256SUMS.txt
