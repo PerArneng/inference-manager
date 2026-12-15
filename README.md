@@ -68,6 +68,7 @@ huggingfaceUrl: https://huggingface.co/Qwen/Qwen3-30B-A3B
 port: 7331
 apiType: OpenAI
 contextLength: 32768
+maxConcurrentRequests: 4
 start:
   command: ./run-server.sh
   args:
@@ -84,6 +85,7 @@ start:
 | `port` | Yes | Port the inference server listens on (standardized default: `7331`) |
 | `apiType` | Yes | Free-text API protocol identifier (e.g. `OpenAI`, `Ollama`, `Anthropic`) |
 | `contextLength` | Yes | Configured maximum context length in tokens (e.g. `32768`, `131072`) |
+| `maxConcurrentRequests` | Yes | Maximum number of concurrent/parallel requests the engine is configured to serve (e.g. `1`, `4`, `8`) |
 | `start` | Yes | `{ command, args?, env?, cwd? }` used to launch the engine |
 
 ## Ports

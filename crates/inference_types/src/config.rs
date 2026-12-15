@@ -44,5 +44,7 @@ pub struct InferenceConfig {
     pub api_type: String,
     #[serde(rename = "contextLength")]
     pub context_length: u64,
+    #[serde(rename = "maxConcurrentRequests")]
+    pub max_concurrent_requests: u32,
     pub start: StartCommand,
 }

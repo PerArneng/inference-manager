@@ -69,6 +69,7 @@ huggingfaceUrl: https://huggingface.co/Qwen/Qwen3-30B-A3B
 port: 7331
 apiType: OpenAI
 contextLength: 131072
+maxConcurrentRequests: 4
 start:
   command: ./run-server.sh
   args:
@@ -85,6 +86,7 @@ description: Minimal valid configuration
 port: 7331
 apiType: OpenAI
 contextLength: 32768
+maxConcurrentRequests: 1
 start:
   command: ./start.sh
 "#;
@@ -115,6 +117,7 @@ start:
         assert_eq!(config.port, 7331);
         assert_eq!(config.api_type, "OpenAI");
         assert_eq!(config.context_length, 131072);
+        assert_eq!(config.max_concurrent_requests, 4);
         assert_eq!(config.start.command, "./run-server.sh");
         assert_eq!(config.start.args, vec!["--port", "7331"]);
         assert_eq!(
@@ -134,6 +137,7 @@ start:
             validate_inference_yaml(VALID_MINIMAL_YAML).expect("minimal config should be valid");
         assert_eq!(config.name, "minimal-model");
         assert_eq!(config.context_length, 32768);
+        assert_eq!(config.max_concurrent_requests, 1);
         assert!(config.url.is_none());
         assert!(config.huggingface_url.is_none());
         assert!(config.start.args.is_empty());
@@ -156,7 +160,7 @@ name: incomplete
 "#;
         let issues = validate_inference_yaml(yaml).expect_err("missing required fields");
         assert!(
-            issues.len() >= 5,
+            issues.len() >= 6,
             "expected multiple issues, got {issues:?}"
         );
     }
@@ -169,6 +173,7 @@ description: Zero port
 port: 0
 apiType: OpenAI
 contextLength: 32768
+maxConcurrentRequests: 4
 start:
   command: ./run.sh
 "#;
@@ -181,6 +186,7 @@ description: Too high port
 port: 70000
 apiType: OpenAI
 contextLength: 32768
+maxConcurrentRequests: 4
 start:
   command: ./run.sh
 "#;
@@ -196,6 +202,7 @@ description: Has extra properties
 port: 7331
 apiType: OpenAI
 contextLength: 32768
+maxConcurrentRequests: 4
 extraTopLevel: true
 start:
   command: ./run.sh
@@ -214,6 +221,7 @@ url: not-a-valid-uri
 port: 7331
 apiType: OpenAI
 contextLength: 32768
+maxConcurrentRequests: 4
 start:
   command: ./run.sh
 "#;
@@ -229,6 +237,7 @@ description: "ok"
 port: 7331
 apiType: ""
 contextLength: 32768
+maxConcurrentRequests: 4
 start:
   command: ""
 "#;
@@ -245,6 +254,7 @@ name: missing-ctx
 description: Missing contextLength field
 port: 7331
 apiType: OpenAI
+maxConcurrentRequests: 4
 start:
   command: ./run.sh
 "#;
@@ -270,6 +280,7 @@ description: Invalid contextLength ({label})
 port: 7331
 apiType: OpenAI
 contextLength: {raw_value}
+maxConcurrentRequests: 4
 start:
   command: ./run.sh
 "#
@@ -279,6 +290,56 @@ start:
             assert!(
                 issues.iter().any(|i| i.path == "/contextLength"),
                 "expected /contextLength issue for {label}, got {issues:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_missing_max_concurrent_requests() {
+        let yaml = r#"
+name: missing-concurrency
+description: Missing maxConcurrentRequests field
+port: 7331
+apiType: OpenAI
+contextLength: 32768
+start:
+  command: ./run.sh
+"#;
+        let issues =
+            validate_inference_yaml(yaml).expect_err("missing maxConcurrentRequests should fail");
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.message.contains("maxConcurrentRequests")),
+            "expected maxConcurrentRequests error, got {issues:?}"
+        );
+    }
+
+    #[test]
+    fn rejects_zero_negative_and_non_integer_max_concurrent_requests() {
+        for (label, raw_value) in [
+            ("zero", "0"),
+            ("negative", "-2"),
+            ("float", "4.5"),
+            ("string", "\"4\""),
+        ] {
+            let yaml = format!(
+                r#"
+name: bad-concurrency-{label}
+description: Invalid maxConcurrentRequests ({label})
+port: 7331
+apiType: OpenAI
+contextLength: 32768
+maxConcurrentRequests: {raw_value}
+start:
+  command: ./run.sh
+"#
+            );
+            let issues = validate_inference_yaml(&yaml)
+                .expect_err("invalid maxConcurrentRequests should fail validation");
+            assert!(
+                issues.iter().any(|i| i.path == "/maxConcurrentRequests"),
+                "expected /maxConcurrentRequests issue for {label}, got {issues:?}"
             );
         }
     }

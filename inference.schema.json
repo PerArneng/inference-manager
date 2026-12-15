@@ -11,6 +11,7 @@
     "port",
     "apiType",
     "contextLength",
+    "maxConcurrentRequests",
     "start"
   ],
   "properties": {
@@ -52,6 +53,11 @@
       "type": "integer",
       "minimum": 1,
       "description": "Configured maximum context length in tokens (e.g. 32768, 131072)."
+    },
+    "maxConcurrentRequests": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Maximum number of concurrent/parallel requests the inference engine is configured to serve (e.g. 1, 4, 8)."
     },
     "start": {
       "type": "object",

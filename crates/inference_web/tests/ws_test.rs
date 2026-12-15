@@ -20,6 +20,7 @@ description: Primary model on standardized port
 port: 7331
 apiType: OpenAI
 contextLength: 32768
+maxConcurrentRequests: 4
 start:
   command: ./run-a.sh
 "#;

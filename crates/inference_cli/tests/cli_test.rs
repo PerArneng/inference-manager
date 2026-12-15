@@ -12,6 +12,7 @@ description: Valid model for CLI tests
 port: 7331
 apiType: OpenAI
 contextLength: 32768
+maxConcurrentRequests: 4
 start:
   command: sh
   args: ["-c", "sleep 1"]
@@ -87,6 +88,26 @@ fn cli_list_json_outputs_discovered_models() {
     assert_eq!(array.len(), 1);
     assert_eq!(array[0]["id"], "alpha");
     assert_eq!(array[0]["config"]["contextLength"], 32768);
+    assert_eq!(array[0]["config"]["maxConcurrentRequests"], 4);
+}
+
+#[test]
+fn cli_list_human_outputs_context_and_parallel() {
+    let temp = TempDir::new().expect("tempdir");
+    write_model(temp.path(), "alpha", VALID_YAML);
+
+    let output = Command::new(bin_path())
+        .args(["list", "--inference-dir"])
+        .arg(temp.path())
+        .output()
+        .expect("run list");
+
+    assert!(output.status.success(), "expected exit 0, got {output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("ctx=32768\tparallel=4"),
+        "expected ctx and parallel in stdout, got: {stdout}"
+    );
 }
 
 #[test]

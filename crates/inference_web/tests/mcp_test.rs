@@ -26,6 +26,7 @@ huggingfaceUrl: https://huggingface.co/example/model-a
 port: 7331
 apiType: OpenAI
 contextLength: 131072
+maxConcurrentRequests: 4
 start:
   command: ./run-a.sh
   args:
@@ -39,6 +40,7 @@ description: Second model sharing port 7331
 port: 7331
 apiType: OpenAI
 contextLength: 32768
+maxConcurrentRequests: 2
 start:
   command: ./run-b.sh
 "#;

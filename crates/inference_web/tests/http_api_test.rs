@@ -26,6 +26,7 @@ huggingfaceUrl: https://huggingface.co/example/model-a
 port: 7331
 apiType: OpenAI
 contextLength: 131072
+maxConcurrentRequests: 4
 start:
   command: ./run-a.sh
   args:
@@ -39,6 +40,7 @@ description: Second model sharing port 7331
 port: 7331
 apiType: OpenAI
 contextLength: 32768
+maxConcurrentRequests: 2
 start:
   command: ./run-b.sh
 "#;
@@ -195,6 +197,15 @@ async fn schema_endpoint_serves_embedded_json_schema() {
     );
     assert_eq!(parsed["properties"]["contextLength"]["type"], "integer");
     assert_eq!(parsed["properties"]["contextLength"]["minimum"], 1);
+    assert!(
+        required.iter().any(|v| v == "maxConcurrentRequests"),
+        "schema required should include maxConcurrentRequests: {required:?}"
+    );
+    assert_eq!(
+        parsed["properties"]["maxConcurrentRequests"]["type"],
+        "integer"
+    );
+    assert_eq!(parsed["properties"]["maxConcurrentRequests"]["minimum"], 1);
 }
 
 #[tokio::test]
@@ -207,6 +218,7 @@ async fn models_validate_telemetry_and_status_endpoints() {
     assert_eq!(status, StatusCode::OK);
     let raw_models: Vec<Value> = serde_json::from_slice(&body).unwrap();
     assert_eq!(raw_models[1]["config"]["contextLength"], json!(131072));
+    assert_eq!(raw_models[1]["config"]["maxConcurrentRequests"], json!(4));
     let models: Vec<ModelEntry> = serde_json::from_slice(&body).unwrap();
     assert_eq!(models.len(), 3);
     assert_eq!(models[0].id, "broken");
@@ -218,6 +230,7 @@ async fn models_validate_telemetry_and_status_endpoints() {
     assert_eq!(cfg_a.port, 7331);
     assert_eq!(cfg_a.api_type, "OpenAI");
     assert_eq!(cfg_a.context_length, 131072);
+    assert_eq!(cfg_a.max_concurrent_requests, 4);
     assert_eq!(cfg_a.url.as_deref(), Some("https://example.com/engine-a"));
     assert_eq!(
         cfg_a.huggingface_url.as_deref(),
@@ -362,6 +375,7 @@ description: Non-OpenAI model on port 7332
 port: 7332
 apiType: Ollama
 contextLength: 65536
+maxConcurrentRequests: 1
 start:
   command: ./run-ollama.sh
 "#;

@@ -393,6 +393,12 @@
       border-color: rgba(167, 139, 250, 0.35);
     }
 
+    .tag-sky {
+      color: var(--sky);
+      background: rgba(56, 189, 248, 0.14);
+      border-color: rgba(56, 189, 248, 0.35);
+    }
+
     /* Progress & stacked bars */
     .bar-block {
       display: flex;
@@ -1000,7 +1006,7 @@
       <div class="section-header">
         <h2 class="section-title">Models &amp; Engines</h2>
         <div class="filter-bar">
-          <input id="search-input" class="search-input" type="search" placeholder="Filter by name, id, apiType, context, port..." />
+          <input id="search-input" class="search-input" type="search" placeholder="Filter by name, id, apiType, context, concurrency, port..." />
           <div class="filter-pills" role="tablist" aria-label="Filter models by status">
             <button class="filter-pill active" data-filter="all" type="button">All</button>
             <button class="filter-pill" data-filter="starting" type="button">Starting</button>
@@ -1407,6 +1413,8 @@
             m.config?.port ? String(m.config.port) : "",
             m.config?.contextLength ? String(m.config.contextLength) : "",
             formatContextLength(m.config?.contextLength) || "",
+            m.config?.maxConcurrentRequests ? String(m.config.maxConcurrentRequests) : "",
+            m.config?.maxConcurrentRequests ? `${m.config.maxConcurrentRequests} concurrent` : "",
           ].join(" ").toLowerCase();
           return haystack.includes(query);
         });
@@ -1447,6 +1455,11 @@
             const ctxLabel = formatContextLength(cfg.contextLength);
             const ctxTitle = `Context length: ${cfg.contextLength.toLocaleString()} tokens`;
             metaTags.push(`<span class="tag tag-violet" title="${escapeHtml(ctxTitle)}">${escapeHtml(ctxLabel)}</span>`);
+          }
+          if (typeof cfg.maxConcurrentRequests === "number" && cfg.maxConcurrentRequests > 0) {
+            const concLabel = `${cfg.maxConcurrentRequests} concurrent`;
+            const concTitle = `Max concurrent requests: ${cfg.maxConcurrentRequests}`;
+            metaTags.push(`<span class="tag tag-sky" title="${escapeHtml(concTitle)}">${escapeHtml(concLabel)}</span>`);
           }
           if ((isRunning || isStarting) && m.process) {
             metaTags.push(`<span class="tag">PID ${escapeHtml(m.process.pid)}</span>`);
