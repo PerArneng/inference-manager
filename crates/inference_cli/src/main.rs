@@ -8,7 +8,7 @@ use clap::{Parser, Subcommand};
 use inference_core::{Engine, EngineEdges};
 use inference_edges::{FsModelCatalog, OsProcessRunner, OsSystemMonitor, SystemClock};
 use inference_types::{DomainError, ModelEntry, Settings, ValidationReport};
-use tracing::info;
+use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
 #[derive(Debug, Parser)]
@@ -48,7 +48,7 @@ enum Command {
     Validate,
     /// List all discovered inference models and their validation status.
     List,
-    /// Start the HTTP API, Web UI, and MCP server (wired in spec #4).
+    /// Start the HTTP API and dark-mode Web UI server.
     Serve,
 }
 
@@ -101,7 +101,7 @@ fn load_settings(cli: &Cli) -> Result<Settings, DomainError> {
     Ok(settings)
 }
 
-fn build_engine(settings: &Settings) -> Engine {
+fn build_engine(settings: &Settings) -> Arc<Engine> {
     let clock = Arc::new(SystemClock::new());
     let catalog = Arc::new(FsModelCatalog::new(&settings.inference_dir));
     let process_runner = Arc::new(OsProcessRunner::new(Duration::from_secs(
@@ -109,15 +109,19 @@ fn build_engine(settings: &Settings) -> Engine {
     )));
     let system_monitor = Arc::new(OsSystemMonitor::new());
 
-    Engine::new(EngineEdges {
+    Arc::new(Engine::new(EngineEdges {
         clock,
         catalog,
         process_runner,
         system_monitor,
-    })
+    }))
 }
 
-fn run_command(cli: &Cli, settings: &Settings, engine: &Engine) -> Result<ExitCode, DomainError> {
+fn run_command(
+    cli: &Cli,
+    settings: &Settings,
+    engine: &Arc<Engine>,
+) -> Result<ExitCode, DomainError> {
     match cli.command {
         Command::Validate => {
             let report = engine.validate_all()?;
@@ -133,18 +137,76 @@ fn run_command(cli: &Cli, settings: &Settings, engine: &Engine) -> Result<ExitCo
             print_model_list(&models, cli.json)?;
             Ok(ExitCode::SUCCESS)
         }
-        Command::Serve => {
-            info!(
-                host = %settings.host,
-                port = settings.port,
-                inference_dir = %settings.inference_dir,
-                "serve command invoked (HTTP/Web/MCP server wired in spec #4)"
-            );
-            print_line(&format!(
-                "inference-manager serve is not yet wired (coming in spec #4); bind={}:{}, inference_dir={}",
-                settings.host, settings.port, settings.inference_dir
-            ));
-            Ok(ExitCode::SUCCESS)
+        Command::Serve => run_serve(settings, Arc::clone(engine)),
+    }
+}
+
+fn run_serve(settings: &Settings, engine: Arc<Engine>) -> Result<ExitCode, DomainError> {
+    info!(
+        host = %settings.host,
+        port = settings.port,
+        inference_dir = %settings.inference_dir,
+        "starting inference-manager HTTP server"
+    );
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|err| {
+            DomainError::Process(format!("failed to initialize async runtime: {err}"))
+        })?;
+
+    let serve_result = runtime.block_on(inference_web::serve(
+        Arc::clone(&engine),
+        &settings.host,
+        settings.port,
+        shutdown_signal(),
+    ));
+
+    info!("shutting down managed inference processes");
+    if let Err(err) = engine.shutdown() {
+        error!(error = %err, "error stopping managed inference processes during shutdown");
+    }
+
+    match serve_result {
+        Ok(()) => Ok(ExitCode::SUCCESS),
+        Err(err) => {
+            print_error(&format!("server error: {err}"));
+            Ok(ExitCode::FAILURE)
+        }
+    }
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        if let Err(err) = tokio::signal::ctrl_c().await {
+            warn!(error = %err, "failed to install Ctrl+C signal handler");
+            std::future::pending::<()>().await;
+        }
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut signal) => {
+                signal.recv().await;
+            }
+            Err(err) => {
+                warn!(error = %err, "failed to install SIGTERM signal handler");
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        () = ctrl_c => {
+            info!("received Ctrl+C, initiating graceful shutdown");
+        }
+        () = terminate => {
+            info!("received SIGTERM, initiating graceful shutdown");
         }
     }
 }

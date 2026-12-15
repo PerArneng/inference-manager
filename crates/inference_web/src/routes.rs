@@ -1,0 +1,125 @@
+use std::sync::Arc;
+
+use axum::extract::{Path, State};
+use axum::http::header;
+use axum::response::{Html, IntoResponse};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use inference_core::Engine;
+use inference_types::{
+    DomainError, ModelEntry, RunningProcess, SystemStatus, SystemTelemetry, ValidationReport,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::error::ApiError;
+
+const INDEX_HTML: &str = include_str!("../assets/index.html");
+const PACKAGE_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Liveness response returned by `GET /api/v1/health`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HealthResponse {
+    pub status: String,
+    pub version: String,
+}
+
+/// Response returned by `POST /api/v1/models/{id}/stop`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StopResponse {
+    pub id: String,
+    pub status: String,
+}
+
+/// Build the Axum [`Router`] exposing the embedded Web UI and `/api/v1/*` REST API.
+///
+/// The router holds only an `Arc<Engine>` and delegates every operation to the core facade.
+pub fn build_router(engine: Arc<Engine>) -> Router {
+    Router::new()
+        .route("/", get(index_handler))
+        .route("/api/v1/health", get(health_handler))
+        .route("/api/v1/status", get(status_handler))
+        .route("/api/v1/models", get(list_models_handler))
+        .route("/api/v1/models/{id}/start", post(start_model_handler))
+        .route("/api/v1/models/{id}/stop", post(stop_model_handler))
+        .route("/api/v1/telemetry", get(telemetry_handler))
+        .route("/api/v1/validate", get(validate_handler))
+        .route("/api/v1/schema", get(schema_handler))
+        .with_state(engine)
+}
+
+async fn run_engine<T, F>(engine: Arc<Engine>, op: F) -> Result<T, ApiError>
+where
+    T: Send + 'static,
+    F: FnOnce(&Engine) -> Result<T, DomainError> + Send + 'static,
+{
+    let result = tokio::task::spawn_blocking(move || op(&engine))
+        .await
+        .map_err(|err| ApiError::internal(format!("engine task failed: {err}")))?;
+    result.map_err(ApiError::from)
+}
+
+async fn index_handler() -> Html<&'static str> {
+    Html(INDEX_HTML)
+}
+
+async fn health_handler() -> Json<HealthResponse> {
+    Json(HealthResponse {
+        status: "ok".to_string(),
+        version: PACKAGE_VERSION.to_string(),
+    })
+}
+
+async fn status_handler(State(engine): State<Arc<Engine>>) -> Result<Json<SystemStatus>, ApiError> {
+    let status = run_engine(engine, |e| e.status()).await?;
+    Ok(Json(status))
+}
+
+async fn list_models_handler(
+    State(engine): State<Arc<Engine>>,
+) -> Result<Json<Vec<ModelEntry>>, ApiError> {
+    let models = run_engine(engine, |e| e.list_models()).await?;
+    Ok(Json(models))
+}
+
+async fn start_model_handler(
+    State(engine): State<Arc<Engine>>,
+    Path(id): Path<String>,
+) -> Result<Json<RunningProcess>, ApiError> {
+    let proc = run_engine(engine, move |e| e.start_model(&id)).await?;
+    Ok(Json(proc))
+}
+
+async fn stop_model_handler(
+    State(engine): State<Arc<Engine>>,
+    Path(id): Path<String>,
+) -> Result<Json<StopResponse>, ApiError> {
+    let id_for_engine = id.clone();
+    run_engine(engine, move |e| e.stop_model(&id_for_engine)).await?;
+    Ok(Json(StopResponse {
+        id,
+        status: "stopped".to_string(),
+    }))
+}
+
+async fn telemetry_handler(
+    State(engine): State<Arc<Engine>>,
+) -> Result<Json<SystemTelemetry>, ApiError> {
+    let telemetry = run_engine(engine, |e| e.telemetry()).await?;
+    Ok(Json(telemetry))
+}
+
+async fn validate_handler(
+    State(engine): State<Arc<Engine>>,
+) -> Result<Json<ValidationReport>, ApiError> {
+    let report = run_engine(engine, |e| e.validate_all()).await?;
+    Ok(Json(report))
+}
+
+async fn schema_handler(State(engine): State<Arc<Engine>>) -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "application/schema+json")],
+        engine.schema_json(),
+    )
+}

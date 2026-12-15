@@ -6,6 +6,20 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+axum.workspace = true
+http.workspace = true
+inference_core.workspace = true
+inference_types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+http-body-util.workspace = true
+inference_core = { path = "../inference_core", features = ["testing"] }
+tower.workspace = true
 
 [lints]
 workspace = true

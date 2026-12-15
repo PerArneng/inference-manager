@@ -88,15 +88,18 @@ fn cli_list_json_outputs_discovered_models() {
 }
 
 #[test]
-fn cli_serve_stub_exits_cleanly() {
+fn cli_serve_invalid_host_exits_nonzero() {
     let temp = TempDir::new().expect("tempdir");
     let output = Command::new(bin_path())
-        .args(["serve", "--inference-dir"])
+        .args(["serve", "--host", "not-an-ip", "--inference-dir"])
         .arg(temp.path())
         .output()
         .expect("run serve");
 
-    assert!(output.status.success(), "expected exit 0, got {output:?}");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("spec #4"));
+    assert!(
+        !output.status.success(),
+        "expected non-zero exit for invalid host, got {output:?}"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("invalid bind address"));
 }

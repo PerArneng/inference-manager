@@ -1,0 +1,1218 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>inference-manager</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Cdefs%3E%3ClinearGradient id='bg' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0%25' stop-color='%231E293B'/%3E%3Cstop offset='100%25' stop-color='%230F172A'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect x='16' y='16' width='480' height='480' rx='104' fill='url(%23bg)'/%3E%3Cg stroke='%2322D3EE' stroke-width='24' stroke-linecap='round'%3E%3Cline x1='196' y1='96' x2='196' y2='144'/%3E%3Cline x1='256' y1='96' x2='256' y2='144'/%3E%3Cline x1='316' y1='96' x2='316' y2='144'/%3E%3Cline x1='196' y1='368' x2='196' y2='416'/%3E%3Cline x1='256' y1='368' x2='256' y2='416'/%3E%3Cline x1='316' y1='368' x2='316' y2='416'/%3E%3Cline x1='96' y1='196' x2='144' y2='196'/%3E%3Cline x1='96' y1='256' x2='144' y2='256'/%3E%3Cline x1='96' y1='316' x2='144' y2='316'/%3E%3Cline x1='368' y1='196' x2='416' y2='196'/%3E%3Cline x1='368' y1='256' x2='416' y2='256'/%3E%3Cline x1='368' y1='316' x2='416' y2='316'/%3E%3C/g%3E%3Crect x='148' y='148' width='216' height='216' rx='40' fill='%230F172A' stroke='%2322D3EE' stroke-width='24'/%3E%3Cpath d='M 224 202 L 314 256 L 224 310 Z' fill='%23F8FAFC' stroke='%23F8FAFC' stroke-width='18' stroke-linejoin='round' stroke-linecap='round'/%3E%3C/svg%3E" />
+  <style>
+    :root {
+      --bg-canvas: #0F172A;
+      --bg-surface: #1E293B;
+      --bg-surface-hover: #253349;
+      --bg-subtle: #0B1220;
+      --border: #334155;
+      --border-strong: #475569;
+      --text-primary: #F8FAFC;
+      --text-secondary: #94A3B8;
+      --text-muted: #64748B;
+      --accent: #22D3EE;
+      --accent-dim: rgba(34, 211, 238, 0.14);
+      --accent-border: rgba(34, 211, 238, 0.35);
+      --green: #10B981;
+      --green-dim: rgba(16, 185, 129, 0.15);
+      --green-border: rgba(16, 185, 129, 0.35);
+      --red: #F43F5E;
+      --red-dim: rgba(244, 63, 94, 0.15);
+      --red-border: rgba(244, 63, 94, 0.35);
+      --amber: #F59E0B;
+      --amber-dim: rgba(245, 158, 11, 0.15);
+      --sky: #38BDF8;
+      --violet: #A78BFA;
+      --radius-sm: 6px;
+      --radius-md: 10px;
+      --radius-lg: 14px;
+      --shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, "Helvetica Neue", Arial, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: var(--font-sans);
+      background: radial-gradient(circle at top right, rgba(34, 211, 238, 0.06), transparent 42%), var(--bg-canvas);
+      color: var(--text-primary);
+      line-height: 1.5;
+      min-height: 100vh;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a {
+      color: var(--accent);
+      text-decoration: none;
+    }
+
+    a:hover {
+      text-decoration: underline;
+    }
+
+    /* Top bar */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: rgba(15, 23, 42, 0.88);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .topbar-inner {
+      max-width: 1360px;
+      margin: 0 auto;
+      padding: 12px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .brand-logo {
+      width: 34px;
+      height: 34px;
+      flex-shrink: 0;
+      filter: drop-shadow(0 2px 8px rgba(34, 211, 238, 0.2));
+    }
+
+    .brand-title {
+      font-size: 1.05rem;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      color: var(--text-primary);
+    }
+
+    .brand-version {
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      color: var(--accent);
+      background: var(--accent-dim);
+      border: 1px solid var(--accent-border);
+      padding: 2px 7px;
+      border-radius: 999px;
+    }
+
+    .topbar-controls {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .status-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 5px 11px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      color: var(--text-secondary);
+    }
+
+    .status-badge.online {
+      color: var(--green);
+      background: var(--green-dim);
+      border-color: var(--green-border);
+    }
+
+    .status-badge.offline {
+      color: var(--red);
+      background: var(--red-dim);
+      border-color: var(--red-border);
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: currentColor;
+      display: inline-block;
+    }
+
+    .dot.pulse {
+      animation: pulse 2s infinite;
+    }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(0.85); }
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: 0.8rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+    }
+
+    .btn:hover:not(:disabled) {
+      background: var(--bg-surface-hover);
+      border-color: var(--border-strong);
+    }
+
+    .btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .btn-accent {
+      background: var(--accent-dim);
+      border-color: var(--accent-border);
+      color: var(--accent);
+    }
+
+    .btn-accent:hover:not(:disabled) {
+      background: rgba(34, 211, 238, 0.22);
+      border-color: var(--accent);
+    }
+
+    .btn-start {
+      background: var(--green-dim);
+      border-color: var(--green-border);
+      color: var(--green);
+    }
+
+    .btn-start:hover:not(:disabled) {
+      background: rgba(16, 185, 129, 0.25);
+      border-color: var(--green);
+    }
+
+    .btn-stop {
+      background: var(--red-dim);
+      border-color: var(--red-border);
+      color: var(--red);
+    }
+
+    .btn-stop:hover:not(:disabled) {
+      background: rgba(244, 63, 94, 0.25);
+      border-color: var(--red);
+    }
+
+    .refresh-meta {
+      font-size: 0.75rem;
+      color: var(--text-muted);
+      font-family: var(--font-mono);
+    }
+
+    /* Main container */
+    .container {
+      max-width: 1360px;
+      margin: 0 auto;
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 24px;
+    }
+
+    /* Summary strip */
+    .summary-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 12px;
+    }
+
+    .summary-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .summary-label {
+      font-size: 0.75rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--text-secondary);
+      font-weight: 600;
+    }
+
+    .summary-value {
+      font-size: 1.55rem;
+      font-weight: 700;
+      font-family: var(--font-mono);
+      color: var(--text-primary);
+    }
+
+    .summary-value.accent { color: var(--accent); }
+    .summary-value.green { color: var(--green); }
+    .summary-value.red { color: var(--red); }
+
+    /* Section headers */
+    .section-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+
+    .section-title {
+      font-size: 0.92rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.07em;
+      color: var(--text-secondary);
+    }
+
+    /* Hardware grid */
+    .hardware-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+      gap: 16px;
+    }
+
+    .card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 18px 20px;
+      box-shadow: var(--shadow);
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .card-header {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .card-title {
+      font-size: 0.98rem;
+      font-weight: 700;
+      color: var(--text-primary);
+    }
+
+    .card-subtitle {
+      font-size: 0.78rem;
+      color: var(--text-secondary);
+      margin-top: 2px;
+    }
+
+    .badge-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.72rem;
+      font-weight: 600;
+      font-family: var(--font-mono);
+      border: 1px solid var(--border);
+      background: var(--bg-subtle);
+      color: var(--text-secondary);
+    }
+
+    .tag-cyan {
+      color: var(--accent);
+      background: var(--accent-dim);
+      border-color: var(--accent-border);
+    }
+
+    .tag-green {
+      color: var(--green);
+      background: var(--green-dim);
+      border-color: var(--green-border);
+    }
+
+    .tag-red {
+      color: var(--red);
+      background: var(--red-dim);
+      border-color: var(--red-border);
+    }
+
+    .tag-amber {
+      color: var(--amber);
+      background: var(--amber-dim);
+      border-color: rgba(245, 158, 11, 0.35);
+    }
+
+    /* Progress & stacked bars */
+    .bar-block {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .bar-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      font-size: 0.8rem;
+      color: var(--text-secondary);
+    }
+
+    .bar-header strong {
+      font-family: var(--font-mono);
+      color: var(--text-primary);
+      font-weight: 600;
+    }
+
+    .bar-track {
+      width: 100%;
+      height: 11px;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      overflow: hidden;
+      display: flex;
+    }
+
+    .bar-seg {
+      height: 100%;
+      transition: width 0.35s ease;
+    }
+
+    .seg-vram { background: linear-gradient(90deg, #06B6D4, #22D3EE); }
+    .seg-used { background: #22D3EE; }
+    .seg-buffers { background: #38BDF8; }
+    .seg-cache { background: #A78BFA; }
+    .seg-swap { background: #F59E0B; }
+
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px 16px;
+      font-size: 0.76rem;
+      color: var(--text-secondary);
+    }
+
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-family: var(--font-mono);
+    }
+
+    .swatch {
+      width: 9px;
+      height: 9px;
+      border-radius: 2px;
+      display: inline-block;
+    }
+
+    .metrics-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    /* Models filter bar */
+    .filter-bar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .search-input {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      color: var(--text-primary);
+      padding: 6px 12px;
+      font-size: 0.82rem;
+      min-width: 220px;
+      outline: none;
+    }
+
+    .search-input:focus {
+      border-color: var(--accent);
+    }
+
+    .filter-pills {
+      display: inline-flex;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 2px;
+      gap: 2px;
+    }
+
+    .filter-pill {
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      padding: 4px 10px;
+      border-radius: 4px;
+      font-size: 0.76rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .filter-pill.active {
+      background: var(--bg-surface);
+      color: var(--accent);
+    }
+
+    /* Models list */
+    .models-list {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .model-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 16px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      transition: border-color 0.15s ease;
+    }
+
+    .model-card.running {
+      border-color: var(--green-border);
+    }
+
+    .model-card.invalid {
+      border-color: var(--red-border);
+    }
+
+    .model-main {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+
+    .model-info {
+      flex: 1;
+      min-width: 240px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .model-title-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .model-name {
+      font-size: 1rem;
+      font-weight: 700;
+      color: var(--text-primary);
+    }
+
+    .model-id {
+      font-family: var(--font-mono);
+      font-size: 0.76rem;
+      color: var(--text-muted);
+    }
+
+    .model-desc {
+      font-size: 0.86rem;
+      color: var(--text-secondary);
+    }
+
+    .model-meta {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-top: 2px;
+    }
+
+    .model-links {
+      display: inline-flex;
+      align-items: center;
+      gap: 12px;
+      font-size: 0.78rem;
+      font-weight: 600;
+    }
+
+    .model-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    /* Validation errors details */
+    .issues-details {
+      background: rgba(244, 63, 94, 0.08);
+      border: 1px solid var(--red-border);
+      border-radius: var(--radius-sm);
+      padding: 8px 12px;
+      font-size: 0.8rem;
+    }
+
+    .issues-details summary {
+      cursor: pointer;
+      color: var(--red);
+      font-weight: 600;
+      user-select: none;
+    }
+
+    .issues-list {
+      margin-top: 8px;
+      padding-left: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-family: var(--font-mono);
+      font-size: 0.76rem;
+      color: var(--text-primary);
+    }
+
+    .issue-path {
+      color: var(--amber);
+      font-weight: 600;
+    }
+
+    .empty-state {
+      background: var(--bg-surface);
+      border: 1px dashed var(--border);
+      border-radius: var(--radius-lg);
+      padding: 32px 20px;
+      text-align: center;
+      color: var(--text-secondary);
+      font-size: 0.88rem;
+    }
+
+    /* Toasts */
+    .toast-container {
+      position: fixed;
+      bottom: 20px;
+      right: 20px;
+      z-index: 50;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-width: 420px;
+    }
+
+    .toast {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-strong);
+      border-left: 4px solid var(--accent);
+      border-radius: var(--radius-sm);
+      padding: 10px 14px;
+      box-shadow: var(--shadow);
+      font-size: 0.82rem;
+      color: var(--text-primary);
+      animation: slideIn 0.2s ease;
+    }
+
+    .toast.success { border-left-color: var(--green); }
+    .toast.error { border-left-color: var(--red); }
+
+    @keyframes slideIn {
+      from { opacity: 0; transform: translateY(8px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    @media (max-width: 640px) {
+      .container { padding: 16px; }
+      .topbar-inner { padding: 10px 16px; }
+      .hardware-grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <svg class="brand-logo" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" aria-label="inference-manager logo">
+          <defs>
+            <linearGradient id="im-bg" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#1E293B"/>
+              <stop offset="100%" stop-color="#0F172A"/>
+            </linearGradient>
+          </defs>
+          <rect x="16" y="16" width="480" height="480" rx="104" fill="url(#im-bg)"/>
+          <g stroke="#22D3EE" stroke-width="24" stroke-linecap="round">
+            <line x1="196" y1="96" x2="196" y2="144"/>
+            <line x1="256" y1="96" x2="256" y2="144"/>
+            <line x1="316" y1="96" x2="316" y2="144"/>
+            <line x1="196" y1="368" x2="196" y2="416"/>
+            <line x1="256" y1="368" x2="256" y2="416"/>
+            <line x1="316" y1="368" x2="316" y2="416"/>
+            <line x1="96" y1="196" x2="144" y2="196"/>
+            <line x1="96" y1="256" x2="144" y2="256"/>
+            <line x1="96" y1="316" x2="144" y2="316"/>
+            <line x1="368" y1="196" x2="416" y2="196"/>
+            <line x1="368" y1="256" x2="416" y2="256"/>
+            <line x1="368" y1="316" x2="416" y2="316"/>
+          </g>
+          <rect x="148" y="148" width="216" height="216" rx="40" fill="#0F172A" stroke="#22D3EE" stroke-width="24"/>
+          <path d="M 224 202 L 314 256 L 224 310 Z" fill="#F8FAFC" stroke="#F8FAFC" stroke-width="18" stroke-linejoin="round" stroke-linecap="round"/>
+        </svg>
+        <span class="brand-title">inference-manager</span>
+        <span id="version-badge" class="brand-version">v-</span>
+      </div>
+
+      <div class="topbar-controls">
+        <span id="service-status" class="status-badge">
+          <span class="dot"></span>
+          <span id="service-status-text">Connecting...</span>
+        </span>
+        <span id="last-updated" class="refresh-meta">--:--:--</span>
+        <button id="toggle-refresh-btn" class="btn btn-accent" type="button">Auto-refresh: ON</button>
+        <button id="refresh-now-btn" class="btn" type="button">Refresh</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="summary-grid" aria-label="Overview metrics">
+      <div class="summary-card">
+        <span class="summary-label">Running</span>
+        <span id="stat-running" class="summary-value green">-</span>
+      </div>
+      <div class="summary-card">
+        <span class="summary-label">Total Models</span>
+        <span id="stat-total" class="summary-value accent">-</span>
+      </div>
+      <div class="summary-card">
+        <span class="summary-label">Valid Configs</span>
+        <span id="stat-valid" class="summary-value">-</span>
+      </div>
+      <div class="summary-card">
+        <span class="summary-label">Invalid Configs</span>
+        <span id="stat-invalid" class="summary-value red">-</span>
+      </div>
+      <div class="summary-card">
+        <span class="summary-label">Detected GPUs</span>
+        <span id="stat-gpus" class="summary-value accent">-</span>
+      </div>
+    </section>
+
+    <section aria-label="Hardware telemetry">
+      <div class="section-header">
+        <h2 class="section-title">Hardware Telemetry</h2>
+      </div>
+      <div id="hardware-grid" class="hardware-grid">
+        <div class="empty-state">Loading hardware telemetry...</div>
+      </div>
+    </section>
+
+    <section aria-label="Models and engines">
+      <div class="section-header">
+        <h2 class="section-title">Models &amp; Engines</h2>
+        <div class="filter-bar">
+          <input id="search-input" class="search-input" type="search" placeholder="Filter by name, id, apiType, port..." />
+          <div class="filter-pills" role="tablist" aria-label="Filter models by status">
+            <button class="filter-pill active" data-filter="all" type="button">All</button>
+            <button class="filter-pill" data-filter="running" type="button">Running</button>
+            <button class="filter-pill" data-filter="stopped" type="button">Stopped</button>
+            <button class="filter-pill" data-filter="invalid" type="button">Invalid</button>
+          </div>
+        </div>
+      </div>
+      <div id="models-list" class="models-list">
+        <div class="empty-state">Loading discovered models...</div>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <script>
+    (() => {
+      const REFRESH_MS = 3000;
+      const state = {
+        autoRefresh: true,
+        timer: null,
+        filterStatus: "all",
+        searchQuery: "",
+        models: [],
+        status: null,
+        busyIds: new Set(),
+      };
+
+      const el = {
+        version: document.getElementById("version-badge"),
+        serviceStatus: document.getElementById("service-status"),
+        serviceStatusText: document.getElementById("service-status-text"),
+        lastUpdated: document.getElementById("last-updated"),
+        toggleRefresh: document.getElementById("toggle-refresh-btn"),
+        refreshNow: document.getElementById("refresh-now-btn"),
+        statRunning: document.getElementById("stat-running"),
+        statTotal: document.getElementById("stat-total"),
+        statValid: document.getElementById("stat-valid"),
+        statInvalid: document.getElementById("stat-invalid"),
+        statGpus: document.getElementById("stat-gpus"),
+        hardwareGrid: document.getElementById("hardware-grid"),
+        modelsList: document.getElementById("models-list"),
+        searchInput: document.getElementById("search-input"),
+        toastContainer: document.getElementById("toast-container"),
+      };
+
+      function escapeHtml(value) {
+        return String(value ?? "")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+      }
+
+      function safeHttpUrl(raw) {
+        if (!raw || typeof raw !== "string") return null;
+        try {
+          const parsed = new URL(raw);
+          if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+            return parsed.href;
+          }
+        } catch (_) {}
+        return null;
+      }
+
+      function formatBytes(bytes) {
+        if (bytes === null || bytes === undefined || Number.isNaN(bytes)) return "N/A";
+        const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+        let v = Number(bytes);
+        let idx = 0;
+        while (v >= 1024 && idx < units.length - 1) {
+          v /= 1024;
+          idx++;
+        }
+        return `${v >= 100 || idx === 0 ? v.toFixed(0) : v.toFixed(1)} ${units[idx]}`;
+      }
+
+      function formatUptime(secs) {
+        if (secs === null || secs === undefined) return "";
+        const s = Math.max(0, Math.floor(secs));
+        const d = Math.floor(s / 86400);
+        const h = Math.floor((s % 86400) / 3600);
+        const m = Math.floor((s % 3600) / 60);
+        const rem = s % 60;
+        if (d > 0) return `${d}d ${h}h`;
+        if (h > 0) return `${h}h ${m}m`;
+        if (m > 0) return `${m}m ${rem}s`;
+        return `${rem}s`;
+      }
+
+      function vendorLabel(vendor) {
+        switch (vendor) {
+          case "nvidia": return "NVIDIA";
+          case "amd": return "AMD ROCm";
+          case "apple": return "Apple Silicon";
+          default: return "GPU";
+        }
+      }
+
+      function showToast(message, kind = "info") {
+        const node = document.createElement("div");
+        node.className = `toast ${kind}`;
+        node.textContent = message;
+        el.toastContainer.appendChild(node);
+        setTimeout(() => node.remove(), 4500);
+      }
+
+      function setOnlineState(online, label) {
+        el.serviceStatus.classList.toggle("online", online);
+        el.serviceStatus.classList.toggle("offline", !online);
+        const dot = el.serviceStatus.querySelector(".dot");
+        if (dot) dot.classList.toggle("pulse", online);
+        el.serviceStatusText.textContent = label;
+      }
+
+      function renderHardware(telemetry) {
+        if (!telemetry) {
+          el.hardwareGrid.innerHTML = `<div class="empty-state">Telemetry unavailable.</div>`;
+          return;
+        }
+
+        const cards = [];
+        const gpus = Array.isArray(telemetry.gpus) ? telemetry.gpus : [];
+
+        if (gpus.length === 0) {
+          cards.push(`
+            <article class="card">
+              <div class="card-header">
+                <div>
+                  <div class="card-title">GPUs</div>
+                  <div class="card-subtitle">No supported GPU telemetry detected on this host</div>
+                </div>
+                <span class="tag">0 GPUs</span>
+              </div>
+              <div class="card-subtitle">CPU-only host or GPU telemetry tool unavailable.</div>
+            </article>
+          `);
+        } else {
+          for (const gpu of gpus) {
+            const hasUsed = typeof gpu.memoryUsedBytes === "number";
+            const hasTotal = typeof gpu.memoryTotalBytes === "number" && gpu.memoryTotalBytes > 0;
+            let pct = typeof gpu.memoryUtilizationPercent === "number" ? gpu.memoryUtilizationPercent : null;
+            if (pct === null && hasUsed && hasTotal) {
+              pct = (gpu.memoryUsedBytes / gpu.memoryTotalBytes) * 100;
+            }
+            const clampedPct = pct !== null ? Math.max(0, Math.min(100, pct)) : 0;
+
+            let memSummary = "N/A";
+            if (hasUsed && hasTotal) {
+              memSummary = `${formatBytes(gpu.memoryUsedBytes)} / ${formatBytes(gpu.memoryTotalBytes)} (${clampedPct.toFixed(1)}%)`;
+            } else if (hasTotal) {
+              memSummary = `${formatBytes(gpu.memoryTotalBytes)} shared`;
+            } else if (hasUsed) {
+              memSummary = `${formatBytes(gpu.memoryUsedBytes)} used`;
+            }
+
+            const barLabel = gpu.unifiedMemory ? "Unified Memory Pool" : "VRAM Usage";
+            const metrics = [];
+            if (typeof gpu.gpuUtilizationPercent === "number") {
+              metrics.push(`<span class="tag tag-cyan">Compute ${gpu.gpuUtilizationPercent.toFixed(0)}%</span>`);
+            }
+            if (typeof gpu.temperatureCelsius === "number") {
+              const tempClass = gpu.temperatureCelsius >= 80 ? "tag-amber" : "";
+              metrics.push(`<span class="tag ${tempClass}">${gpu.temperatureCelsius.toFixed(0)} &deg;C</span>`);
+            }
+
+            cards.push(`
+              <article class="card">
+                <div class="card-header">
+                  <div>
+                    <div class="card-title">${escapeHtml(gpu.name)}</div>
+                    <div class="card-subtitle">GPU ${escapeHtml(gpu.index)}</div>
+                  </div>
+                  <div class="badge-row">
+                    <span class="tag tag-cyan">${escapeHtml(vendorLabel(gpu.vendor))}</span>
+                    ${gpu.unifiedMemory ? `<span class="tag tag-amber">Unified</span>` : ""}
+                  </div>
+                </div>
+
+                <div class="bar-block">
+                  <div class="bar-header">
+                    <span>${barLabel}</span>
+                    <strong>${escapeHtml(memSummary)}</strong>
+                  </div>
+                  <div class="bar-track" role="progressbar" aria-valuenow="${clampedPct.toFixed(1)}" aria-valuemin="0" aria-valuemax="100">
+                    <div class="bar-seg seg-vram" style="width: ${clampedPct.toFixed(2)}%"></div>
+                  </div>
+                </div>
+
+                ${metrics.length > 0 ? `<div class="metrics-row">${metrics.join("")}</div>` : ""}
+              </article>
+            `);
+          }
+        }
+
+        // System memory card
+        const mem = telemetry.memory || {};
+        const total = Number(mem.totalBytes || 0);
+        const used = Number(mem.usedBytes || 0);
+        const buffers = Number(mem.buffersBytes || 0);
+        const cached = Number(mem.cachedBytes || 0);
+        const available = Number(mem.availableBytes || 0);
+        const freeBytes = Math.max(0, total - used - buffers - cached);
+
+        const pctOf = (v) => (total > 0 ? Math.max(0, Math.min(100, (v / total) * 100)) : 0);
+        const usedPct = pctOf(used);
+        const buffersPct = pctOf(buffers);
+        const cachePct = pctOf(cached);
+        const usedAndReclaimPct = Math.min(100, usedPct + buffersPct + cachePct);
+
+        const swapTotal = Number(mem.swapTotalBytes || 0);
+        const swapUsed = Number(mem.swapUsedBytes || 0);
+        const swapPct = swapTotal > 0 ? Math.max(0, Math.min(100, (swapUsed / swapTotal) * 100)) : 0;
+
+        cards.push(`
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <div class="card-title">System Memory</div>
+                <div class="card-subtitle">${formatBytes(available)} available of ${formatBytes(total)}</div>
+              </div>
+              <span class="tag">${usedPct.toFixed(1)}% active</span>
+            </div>
+
+            <div class="bar-block">
+              <div class="bar-header">
+                <span>RAM Breakdown</span>
+                <strong>${formatBytes(used)} used / ${formatBytes(total)}</strong>
+              </div>
+              <div class="bar-track" title="Used / Buffers / Cache / Free">
+                <div class="bar-seg seg-used" style="width: ${usedPct.toFixed(2)}%"></div>
+                <div class="bar-seg seg-buffers" style="width: ${buffersPct.toFixed(2)}%"></div>
+                <div class="bar-seg seg-cache" style="width: ${cachePct.toFixed(2)}%"></div>
+              </div>
+              <div class="legend">
+                <span class="legend-item"><span class="swatch seg-used"></span>Used ${formatBytes(used)}</span>
+                <span class="legend-item"><span class="swatch seg-buffers"></span>Buffers ${formatBytes(buffers)}</span>
+                <span class="legend-item"><span class="swatch seg-cache"></span>Cache ${formatBytes(cached)}</span>
+                <span class="legend-item"><span class="swatch" style="background:#334155"></span>Free ${formatBytes(freeBytes)} (${Math.max(0, 100 - usedAndReclaimPct).toFixed(1)}%)</span>
+              </div>
+            </div>
+
+            ${swapTotal > 0 ? `
+              <div class="bar-block">
+                <div class="bar-header">
+                  <span>Swap</span>
+                  <strong>${formatBytes(swapUsed)} / ${formatBytes(swapTotal)} (${swapPct.toFixed(1)}%)</strong>
+                </div>
+                <div class="bar-track">
+                  <div class="bar-seg seg-swap" style="width: ${swapPct.toFixed(2)}%"></div>
+                </div>
+              </div>
+            ` : ""}
+          </article>
+        `);
+
+        el.hardwareGrid.innerHTML = cards.join("");
+      }
+
+      function renderModels() {
+        const query = state.searchQuery.trim().toLowerCase();
+        const filtered = state.models.filter((m) => {
+          if (state.filterStatus !== "all" && m.status !== state.filterStatus) return false;
+          if (!query) return true;
+          const haystack = [
+            m.id,
+            m.config?.name,
+            m.config?.description,
+            m.config?.apiType,
+            m.config?.port ? String(m.config.port) : "",
+          ].join(" ").toLowerCase();
+          return haystack.includes(query);
+        });
+
+        if (filtered.length === 0) {
+          const msg = state.models.length === 0
+            ? "No inference directories discovered yet."
+            : "No models match the current filter.";
+          el.modelsList.innerHTML = `<div class="empty-state">${escapeHtml(msg)}</div>`;
+          return;
+        }
+
+        el.modelsList.innerHTML = filtered.map((m) => {
+          const cfg = m.config || {};
+          const displayName = cfg.name || m.id;
+          const isRunning = m.status === "running";
+          const isInvalid = m.status === "invalid";
+          const isBusy = state.busyIds.has(m.id);
+
+          let statusPill = `<span class="tag">Stopped</span>`;
+          if (isRunning) {
+            statusPill = `<span class="tag tag-green"><span class="dot pulse"></span>Running</span>`;
+          } else if (isInvalid) {
+            statusPill = `<span class="tag tag-red">Invalid</span>`;
+          }
+
+          const metaTags = [];
+          if (cfg.apiType) {
+            metaTags.push(`<span class="tag tag-cyan">${escapeHtml(cfg.apiType)}</span>`);
+          }
+          if (cfg.port) {
+            metaTags.push(`<span class="tag">:${escapeHtml(cfg.port)}</span>`);
+          }
+          if (isRunning && m.process) {
+            metaTags.push(`<span class="tag">PID ${escapeHtml(m.process.pid)}</span>`);
+            if (typeof m.uptimeSecs === "number") {
+              metaTags.push(`<span class="tag">Up ${escapeHtml(formatUptime(m.uptimeSecs))}</span>`);
+            }
+          }
+
+          const links = [];
+          const docUrl = safeHttpUrl(cfg.url);
+          if (docUrl) {
+            links.push(`<a href="${escapeHtml(docUrl)}" target="_blank" rel="noopener noreferrer">Docs &#8599;</a>`);
+          }
+          const hfUrl = safeHttpUrl(cfg.huggingfaceUrl);
+          if (hfUrl) {
+            links.push(`<a href="${escapeHtml(hfUrl)}" target="_blank" rel="noopener noreferrer">Hugging Face &#8599;</a>`);
+          }
+
+          const issues = Array.isArray(m.issues) ? m.issues : [];
+          const issuesHtml = issues.length > 0 ? `
+            <details class="issues-details">
+              <summary>${issues.length} schema validation issue${issues.length === 1 ? "" : "s"}</summary>
+              <ul class="issues-list">
+                ${issues.map((issue) => `
+                  <li><span class="issue-path">${escapeHtml(issue.path || "/")}</span>: ${escapeHtml(issue.message)}</li>
+                `).join("")}
+              </ul>
+            </details>
+          ` : "";
+
+          const actionBtn = isRunning
+            ? `<button class="btn btn-stop" type="button" data-action="stop" data-id="${escapeHtml(m.id)}" ${isBusy ? "disabled" : ""}>${isBusy ? "Stopping..." : "Stop"}</button>`
+            : `<button class="btn btn-start" type="button" data-action="start" data-id="${escapeHtml(m.id)}" ${isInvalid || isBusy ? "disabled" : ""}>${isBusy ? "Starting..." : "Start"}</button>`;
+
+          return `
+            <article class="model-card ${escapeHtml(m.status)}">
+              <div class="model-main">
+                <div class="model-info">
+                  <div class="model-title-row">
+                    ${statusPill}
+                    <span class="model-name">${escapeHtml(displayName)}</span>
+                    <span class="model-id">${escapeHtml(m.id)}</span>
+                  </div>
+                  ${cfg.description ? `<p class="model-desc">${escapeHtml(cfg.description)}</p>` : ""}
+                  <div class="model-meta">
+                    ${metaTags.join("")}
+                    ${links.length > 0 ? `<span class="model-links">${links.join("")}</span>` : ""}
+                  </div>
+                </div>
+                <div class="model-actions">
+                  ${actionBtn}
+                </div>
+              </div>
+              ${issuesHtml}
+            </article>
+          `;
+        }).join("");
+      }
+
+      async function fetchJson(url, options = {}) {
+        const resp = await fetch(url, options);
+        const text = await resp.text();
+        let data = null;
+        try {
+          data = text ? JSON.parse(text) : null;
+        } catch (_) {}
+        if (!resp.ok) {
+          const msg = (data && data.message) ? data.message : `HTTP ${resp.status}`;
+          throw new Error(msg);
+        }
+        return data;
+      }
+
+      async function refreshAll() {
+        try {
+          const [health, status, models] = await Promise.all([
+            fetchJson("/api/v1/health"),
+            fetchJson("/api/v1/status"),
+            fetchJson("/api/v1/models"),
+          ]);
+
+          if (health && health.version) {
+            el.version.textContent = `v${health.version}`;
+          }
+
+          state.status = status;
+          state.models = Array.isArray(models) ? models : [];
+
+          el.statRunning.textContent = String(status.runningModels ?? 0);
+          el.statTotal.textContent = String(status.totalModels ?? state.models.length);
+          el.statValid.textContent = String(status.validModels ?? 0);
+          el.statInvalid.textContent = String(status.invalidModels ?? 0);
+          el.statGpus.textContent = String(status.telemetry?.gpus?.length ?? 0);
+
+          renderHardware(status.telemetry);
+          renderModels();
+          setOnlineState(true, "Online");
+          el.lastUpdated.textContent = new Date().toLocaleTimeString();
+        } catch (err) {
+          setOnlineState(false, "Disconnected");
+        }
+      }
+
+      async function handleModelAction(id, action) {
+        if (state.busyIds.has(id)) return;
+        state.busyIds.add(id);
+        renderModels();
+        try {
+          const encoded = encodeURIComponent(id);
+          await fetchJson(`/api/v1/models/${encoded}/${action}`, { method: "POST" });
+          showToast(action === "start" ? `Started ${id}` : `Stopped ${id}`, "success");
+          await refreshAll();
+        } catch (err) {
+          showToast(`Failed to ${action} ${id}: ${err.message}`, "error");
+        } finally {
+          state.busyIds.delete(id);
+          renderModels();
+        }
+      }
+
+      function scheduleRefresh() {
+        if (state.timer) clearInterval(state.timer);
+        if (state.autoRefresh) {
+          state.timer = setInterval(refreshAll, REFRESH_MS);
+        }
+      }
+
+      el.toggleRefresh.addEventListener("click", () => {
+        state.autoRefresh = !state.autoRefresh;
+        el.toggleRefresh.textContent = `Auto-refresh: ${state.autoRefresh ? "ON" : "OFF"}`;
+        el.toggleRefresh.classList.toggle("btn-accent", state.autoRefresh);
+        scheduleRefresh();
+      });
+
+      el.refreshNow.addEventListener("click", () => {
+        refreshAll();
+      });
+
+      el.searchInput.addEventListener("input", (ev) => {
+        state.searchQuery = ev.target.value;
+        renderModels();
+      });
+
+      document.querySelectorAll(".filter-pill").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          document.querySelectorAll(".filter-pill").forEach((b) => b.classList.remove("active"));
+          btn.classList.add("active");
+          state.filterStatus = btn.dataset.filter || "all";
+          renderModels();
+        });
+      });
+
+      el.modelsList.addEventListener("click", (ev) => {
+        const btn = ev.target.closest("button[data-action]");
+        if (!btn) return;
+        const id = btn.dataset.id;
+        const action = btn.dataset.action;
+        if (id && (action === "start" || action === "stop")) {
+          handleModelAction(id, action);
+        }
+      });
+
+      refreshAll();
+      scheduleRefresh();
+    })();
+  </script>
+</body>
+</html>
