@@ -33,5 +33,17 @@ fn os_system_monitor_live_snapshot_smoke() {
                 "unified-memory GPU should link host memory total"
             );
         }
+        if let Some(util) = gpu.gpu_utilization_percent {
+            assert!(
+                (0.0..=100.0).contains(&util),
+                "GPU utilization must be in 0..=100, got {util}"
+            );
+        }
+        if let Some(temp) = gpu.temperature_celsius {
+            assert!(
+                (0.0..=130.0).contains(&temp),
+                "GPU temperature must be in 0..=130 C, got {temp}"
+            );
+        }
     }
 }

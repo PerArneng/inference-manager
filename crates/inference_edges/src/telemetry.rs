@@ -8,7 +8,12 @@ use inference_types::{DomainError, GpuInfo, MemoryInfo, SystemTelemetry};
 use tracing::debug;
 
 #[cfg(target_os = "macos")]
-use inference_core::{parse_macos_gpu_json, parse_macos_swapusage, parse_macos_vm_stat};
+use crate::macos_sensors;
+#[cfg(target_os = "macos")]
+use inference_core::{
+    parse_macos_gpu_json, parse_macos_ioreg_gpu, parse_macos_swapusage, parse_macos_vm_stat,
+    select_macos_gpu_temperature,
+};
 #[cfg(target_os = "linux")]
 use inference_core::{parse_proc_meminfo, parse_sysfs_gpu, SysfsGpuInput};
 #[cfg(target_os = "linux")]
@@ -156,7 +161,7 @@ fn collect_gpus(unified_total_bytes: u64) -> Vec<GpuInfo> {
         }
     }
 
-    // 4. macOS system_profiler (Apple Silicon / macOS GPUs)
+    // 4. macOS system_profiler + IOAccelerator / IOKit thermal telemetry
     #[cfg(target_os = "macos")]
     {
         if gpus.is_empty() {
@@ -164,6 +169,7 @@ fn collect_gpus(unified_total_bytes: u64) -> Vec<GpuInfo> {
                 gpus.extend(parse_macos_gpu_json(&out, unified_total_bytes));
             }
         }
+        enrich_macos_gpus(&mut gpus);
     }
     #[cfg(not(target_os = "macos"))]
     let _ = unified_total_bytes;
@@ -174,6 +180,36 @@ fn collect_gpus(unified_total_bytes: u64) -> Vec<GpuInfo> {
     }
 
     gpus
+}
+
+#[cfg(target_os = "macos")]
+fn enrich_macos_gpus(gpus: &mut [GpuInfo]) {
+    if gpus.is_empty() {
+        return;
+    }
+
+    let ioreg_stats = run_probe(
+        "ioreg",
+        &["-r", "-d", "1", "-w", "0", "-c", "IOAccelerator"],
+    )
+    .map(|out| parse_macos_ioreg_gpu(&out));
+
+    let thermal_readings = macos_sensors::read_thermal_sensors();
+    let gpu_temp = select_macos_gpu_temperature(&thermal_readings);
+
+    for gpu in gpus {
+        if let Some(stats) = ioreg_stats {
+            if gpu.gpu_utilization_percent.is_none() {
+                gpu.gpu_utilization_percent = stats.device_utilization_percent;
+            }
+            if gpu.memory_used_bytes.is_none() {
+                gpu.memory_used_bytes = stats.in_use_memory_bytes;
+            }
+        }
+        if gpu.temperature_celsius.is_none() {
+            gpu.temperature_celsius = gpu_temp;
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]

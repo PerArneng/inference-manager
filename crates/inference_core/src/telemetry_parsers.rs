@@ -20,6 +20,14 @@ pub struct SysfsGpuInput<'a> {
     pub temp_millidegrees: Option<&'a str>,
 }
 
+/// Parsed GPU utilization and in-use memory metrics from macOS
+/// `ioreg -r -d 1 -w 0 -c IOAccelerator` output.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct MacosIoAcceleratorStats {
+    pub device_utilization_percent: Option<f32>,
+    pub in_use_memory_bytes: Option<u64>,
+}
+
 /// Parse Linux `/proc/meminfo` text into structured [`MemoryInfo`] byte counts.
 ///
 /// Includes `Buffers` (`buffers_bytes`) and `Cached + SReclaimable` (`cached_bytes`),
@@ -522,6 +530,56 @@ pub fn parse_macos_gpu_json(raw: &str, unified_total_bytes: u64) -> Vec<GpuInfo>
     gpus
 }
 
+/// Parse macOS `ioreg -r -d 1 -w 0 -c IOAccelerator` output for live GPU compute
+/// utilization (`"Device Utilization %"`) and GPU in-use memory (`"In use system memory"`).
+pub fn parse_macos_ioreg_gpu(raw: &str) -> MacosIoAcceleratorStats {
+    let device_utilization_percent = extract_ioreg_value(raw, "Device Utilization %")
+        .and_then(|s| s.parse::<f32>().ok())
+        .filter(|v| v.is_finite())
+        .map(|v| v.clamp(0.0, 100.0));
+
+    let in_use_memory_bytes =
+        extract_ioreg_value(raw, "In use system memory").and_then(|s| s.parse::<u64>().ok());
+
+    MacosIoAcceleratorStats {
+        device_utilization_percent,
+        in_use_memory_bytes,
+    }
+}
+
+/// Select the representative GPU temperature (°C) from macOS IOKit thermal sensor readings.
+///
+/// Filters plausible finite readings in `0.0..=130.0` °C, prefers dedicated GPU sensors
+/// (name containing `"GPU"`, case-insensitive), and falls back to SoC/die sensors
+/// (`"TDIE"` or `"SOC"`, case-insensitive). Returns the arithmetic mean rounded to 1 decimal place.
+pub fn select_macos_gpu_temperature(readings: &[(String, f64)]) -> Option<f32> {
+    let mut gpu_temps = Vec::new();
+    let mut soc_temps = Vec::new();
+
+    for (name, temp) in readings {
+        if !temp.is_finite() || !(0.0..=130.0).contains(temp) {
+            continue;
+        }
+        let upper = name.to_ascii_uppercase();
+        if upper.contains("GPU") {
+            gpu_temps.push(*temp);
+        } else if upper.contains("TDIE") || upper.contains("SOC") {
+            soc_temps.push(*temp);
+        }
+    }
+
+    let selected = if !gpu_temps.is_empty() {
+        &gpu_temps
+    } else if !soc_temps.is_empty() {
+        &soc_temps
+    } else {
+        return None;
+    };
+
+    let mean = selected.iter().sum::<f64>() / (selected.len() as f64);
+    Some(((mean * 10.0).round() / 10.0) as f32)
+}
+
 /// Populate unified-memory GPU pool metrics from host system [`MemoryInfo`] when a GPU
 /// reports `unified_memory: true` without discrete VRAM counters (e.g. NVIDIA DGX Spark
 /// or Apple Silicon).
@@ -545,6 +603,31 @@ pub fn link_unified_gpu_memory(gpus: &mut [GpuInfo], memory: &MemoryInfo) {
                 compute_utilization_percent(gpu.memory_used_bytes, gpu.memory_total_bytes);
         }
     }
+}
+
+fn extract_ioreg_value<'a>(raw: &'a str, key: &str) -> Option<&'a str> {
+    let pattern = format!("\"{key}\"");
+    let mut search_from = 0;
+
+    while let Some(rel_idx) = raw[search_from..].find(&pattern) {
+        let after_key = search_from + rel_idx + pattern.len();
+        let rest = raw[after_key..].trim_start_matches([' ', '\t']);
+        if let Some(after_eq) = rest.strip_prefix('=') {
+            let value_start = after_eq.trim_start_matches([' ', '\t']);
+            let end = value_start
+                .find(|c: char| {
+                    c == ',' || c == '}' || c == ';' || c == '\n' || c == '\r' || c.is_whitespace()
+                })
+                .unwrap_or(value_start.len());
+            let token = &value_start[..end];
+            if !token.is_empty() {
+                return Some(token);
+            }
+        }
+        search_from = after_key;
+    }
+
+    None
 }
 
 fn parse_vm_stat_page_size(line: &str) -> Option<u64> {
@@ -1071,5 +1154,101 @@ Cached:          4000000 kB
         assert!(parse_amd_smi_json("not json").is_empty());
         assert!(parse_rocm_smi_json("{broken").is_empty());
         assert!(parse_macos_gpu_json("[]", 16 * GIB).is_empty());
+    }
+
+    const MACOS_IOREG_IOACCELERATOR_FIXTURE: &str = r#"+-o AGXAcceleratorG13X  <class AGXAcceleratorG13X, id 0x1000003f2, registered, matched, active, busy 0 (123 ms), retain 42>
+  {
+    "IOClass" = "AGXAcceleratorG13X"
+    "PerformanceStatistics" = {"Alloc system memory"=2147483648,"Device Utilization %"=37,"In use system memory (driver)"=536870912,"In use system memory"=1073741824,"Recovery count"=0,"Renderer Utilization %"=34,"SplitSceneCount"=0,"TiledSceneBytes"=524288,"Tiler Utilization %"=19}
+  }
+"#;
+
+    #[test]
+    fn parses_macos_ioreg_gpu_performance_statistics() {
+        let stats = parse_macos_ioreg_gpu(MACOS_IOREG_IOACCELERATOR_FIXTURE);
+        assert_eq!(stats.device_utilization_percent, Some(37.0));
+        // Must match "In use system memory" and NOT "In use system memory (driver)".
+        assert_eq!(stats.in_use_memory_bytes, Some(1_073_741_824));
+    }
+
+    #[test]
+    fn parses_macos_ioreg_gpu_clamps_and_handles_missing_fields() {
+        let clamped_high = r#"{"Device Utilization %" = 142, "In use system memory" = 4096}"#;
+        let stats_high = parse_macos_ioreg_gpu(clamped_high);
+        assert_eq!(stats_high.device_utilization_percent, Some(100.0));
+        assert_eq!(stats_high.in_use_memory_bytes, Some(4096));
+
+        let clamped_low = r#"{"Device Utilization %"= -5, "In use system memory"= -10}"#;
+        let stats_low = parse_macos_ioreg_gpu(clamped_low);
+        assert_eq!(stats_low.device_utilization_percent, Some(0.0));
+        assert_eq!(stats_low.in_use_memory_bytes, None);
+
+        let empty = parse_macos_ioreg_gpu("");
+        assert_eq!(empty, MacosIoAcceleratorStats::default());
+    }
+
+    #[test]
+    fn selects_macos_gpu_temperature_preferring_gpu_sensors() {
+        let readings = vec![
+            ("PMU tdie1".to_string(), 42.0),
+            ("PMGR SOC Die Temp Sensor0".to_string(), 44.0),
+            ("GPU MTR Temp Sensor1".to_string(), 51.2),
+            ("gpu mtr temp sensor2".to_string(), 53.6),
+            ("NAND CH0 temp".to_string(), 35.0),
+        ];
+        // Mean of GPU sensors only: (51.2 + 53.6) / 2 = 52.4
+        assert_eq!(select_macos_gpu_temperature(&readings), Some(52.4));
+    }
+
+    #[test]
+    fn selects_macos_gpu_temperature_falls_back_to_soc_and_tdie() {
+        let readings = vec![
+            ("NAND CH0 temp".to_string(), 35.0),
+            ("PMU tdie1".to_string(), 46.2),
+            ("PMU tdie2".to_string(), 48.5),
+            ("PMGR SOC Die Temp Sensor0".to_string(), 49.0),
+        ];
+        // Mean of (46.2 + 48.5 + 49.0) / 3 = 47.9
+        assert_eq!(select_macos_gpu_temperature(&readings), Some(47.9));
+    }
+
+    #[test]
+    fn selects_macos_gpu_temperature_ignores_out_of_range_and_nan() {
+        let readings = vec![
+            ("GPU MTR Temp Sensor0".to_string(), f64::NAN),
+            ("GPU MTR Temp Sensor1".to_string(), f64::INFINITY),
+            ("GPU MTR Temp Sensor2".to_string(), -12.5),
+            ("GPU MTR Temp Sensor3".to_string(), 145.0),
+            ("PMU tdie1".to_string(), 50.0),
+        ];
+        // All GPU readings invalid -> falls back to valid PMU tdie1.
+        assert_eq!(select_macos_gpu_temperature(&readings), Some(50.0));
+
+        assert_eq!(select_macos_gpu_temperature(&[]), None);
+        assert_eq!(
+            select_macos_gpu_temperature(&[("Battery Temp".to_string(), 31.0)]),
+            None
+        );
+    }
+
+    #[test]
+    fn link_unified_gpu_memory_preserves_existing_gpu_used_bytes() {
+        let mut gpus = parse_macos_gpu_json(MACOS_APPLE_SILICON_GPU_JSON, 64 * GIB);
+        gpus[0].memory_used_bytes = Some(16 * GIB);
+
+        let host_mem = MemoryInfo {
+            total_bytes: 64 * GIB,
+            used_bytes: 40 * GIB,
+            available_bytes: 24 * GIB,
+            buffers_bytes: 0,
+            cached_bytes: 0,
+            swap_total_bytes: 0,
+            swap_used_bytes: 0,
+        };
+        link_unified_gpu_memory(&mut gpus, &host_mem);
+
+        assert_eq!(gpus[0].memory_total_bytes, Some(64 * GIB));
+        assert_eq!(gpus[0].memory_used_bytes, Some(16 * GIB));
+        assert_eq!(gpus[0].memory_utilization_percent, Some(25.0));
     }
 }

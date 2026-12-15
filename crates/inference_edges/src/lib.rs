@@ -2,6 +2,8 @@
 
 mod catalog;
 mod clock;
+#[cfg(target_os = "macos")]
+mod macos_sensors;
 mod openai_chat;
 mod probe;
 mod process;
