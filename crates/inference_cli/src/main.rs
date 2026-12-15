@@ -5,11 +5,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use clap::{Parser, Subcommand};
-use inference_core::{Engine, EngineEdges, SystemMonitor};
-use inference_edges::{FsModelCatalog, OsProcessRunner, SystemClock};
-use inference_types::{
-    DomainError, MemoryInfo, ModelEntry, Settings, SystemTelemetry, ValidationReport,
-};
+use inference_core::{Engine, EngineEdges};
+use inference_edges::{FsModelCatalog, OsProcessRunner, OsSystemMonitor, SystemClock};
+use inference_types::{DomainError, ModelEntry, Settings, ValidationReport};
 use tracing::info;
 use tracing_subscriber::EnvFilter;
 
@@ -52,19 +50,6 @@ enum Command {
     List,
     /// Start the HTTP API, Web UI, and MCP server (wired in spec #4).
     Serve,
-}
-
-/// Temporary stub `SystemMonitor` used until spec #3 provides `OsSystemMonitor`.
-struct NoopSystemMonitor;
-
-impl SystemMonitor for NoopSystemMonitor {
-    fn snapshot(&self, now_unix_secs: u64) -> Result<SystemTelemetry, DomainError> {
-        Ok(SystemTelemetry {
-            collected_at_unix_secs: now_unix_secs,
-            gpus: Vec::new(),
-            memory: MemoryInfo::default(),
-        })
-    }
 }
 
 fn main() -> ExitCode {
@@ -122,7 +107,7 @@ fn build_engine(settings: &Settings) -> Engine {
     let process_runner = Arc::new(OsProcessRunner::new(Duration::from_secs(
         settings.stop_timeout_secs,
     )));
-    let system_monitor = Arc::new(NoopSystemMonitor);
+    let system_monitor = Arc::new(OsSystemMonitor::new());
 
     Engine::new(EngineEdges {
         clock,
