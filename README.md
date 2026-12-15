@@ -24,6 +24,38 @@
 - **Built-in HTTP MCP server:** Uses the official [Rust MCP SDK (`rmcp`)](https://github.com/modelcontextprotocol/rust-sdk) over Streamable HTTP (`/mcp` on port `1337`), allowing AI clients and agents to inspect available models, check hardware load, and start/stop inference engines.
 - **Prebuilt release binaries:** Automated GitHub Actions builds for Linux `x86_64`, Linux `aarch64`, and macOS `aarch64`.
 
+## Installation / Prebuilt Releases
+
+Prebuilt release tarballs and `SHA256SUMS.txt` are published on [GitHub Releases](https://github.com/PerArneng/inference-manager/releases) for:
+
+| Platform | Target triple |
+|---|---|
+| Linux x86_64 | `x86_64-unknown-linux-gnu` |
+| Linux ARM64 (e.g. DGX Spark, Raspberry Pi) | `aarch64-unknown-linux-gnu` |
+| macOS Apple Silicon | `aarch64-apple-darwin` |
+
+Download the archive for your platform along with `SHA256SUMS.txt`, verify the checksum, and extract the binary:
+
+```bash
+VERSION=v0.1.0
+TARGET=x86_64-unknown-linux-gnu # or aarch64-unknown-linux-gnu / aarch64-apple-darwin
+ARCHIVE="inference-manager-${VERSION}-${TARGET}.tar.gz"
+BASE_URL="https://github.com/PerArneng/inference-manager/releases/download/${VERSION}"
+
+curl -fsSLO "${BASE_URL}/${ARCHIVE}"
+curl -fsSLO "${BASE_URL}/SHA256SUMS.txt"
+
+# Verify checksum (Linux)
+grep "${ARCHIVE}" SHA256SUMS.txt | sha256sum -c -
+# Verify checksum (macOS)
+# grep "${ARCHIVE}" SHA256SUMS.txt | shasum -a 256 -c -
+
+tar -xzf "${ARCHIVE}"
+install -m 755 "inference-manager-${VERSION}-${TARGET}/inference-manager" /usr/local/bin/inference-manager
+```
+
+Each archive includes `inference-manager`, `inference.schema.json`, `LICENSE`, and `README.md`.
+
 ## `inference.yaml` format
 
 Each subdirectory under `~/inference/<entry>/` contains an `inference.yaml` validated against `inference.schema.json`:
