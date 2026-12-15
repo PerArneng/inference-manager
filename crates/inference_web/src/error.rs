@@ -110,6 +110,14 @@ impl From<DomainError> for ApiError {
                     issues: Vec::new(),
                 },
             },
+            DomainError::Chat(_) => Self {
+                status: StatusCode::BAD_GATEWAY,
+                body: ApiErrorBody {
+                    error: "chat_error",
+                    message,
+                    issues: Vec::new(),
+                },
+            },
             DomainError::Settings(_) => Self {
                 status: StatusCode::BAD_REQUEST,
                 body: ApiErrorBody {

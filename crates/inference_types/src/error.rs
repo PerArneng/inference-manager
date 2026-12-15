@@ -55,6 +55,9 @@ pub enum DomainError {
     #[error("validation error: {0}")]
     Validation(String),
 
+    #[error("chat error: {0}")]
+    Chat(String),
+
     #[error(transparent)]
     Settings(#[from] SettingsError),
 }

@@ -6,7 +6,8 @@ use axum::body::Body;
 use http::{header, Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use inference_core::testing::{
-    FakePortProbe, FakeProcessRunner, FakeSystemMonitor, ManualClock, MemoryModelCatalog,
+    FakeOpenAiChatClient, FakePortProbe, FakeProcessRunner, FakeSystemMonitor, ManualClock,
+    MemoryModelCatalog,
 };
 use inference_core::{Engine, EngineEdges};
 use inference_types::{
@@ -82,6 +83,7 @@ fn make_engine() -> (Arc<Engine>, Arc<ManualClock>) {
         process_runner,
         system_monitor,
         port_probe: Arc::new(FakePortProbe::new()),
+        chat_client: Arc::new(FakeOpenAiChatClient::new()),
     }));
 
     (engine, clock)

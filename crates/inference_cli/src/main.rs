@@ -7,7 +7,8 @@ use std::time::Duration;
 use clap::{Parser, Subcommand};
 use inference_core::{Engine, EngineEdges};
 use inference_edges::{
-    FsModelCatalog, OsProcessRunner, OsSystemMonitor, SystemClock, TcpPortProbe,
+    FsModelCatalog, HttpOpenAiChatClient, OsProcessRunner, OsSystemMonitor, SystemClock,
+    TcpPortProbe,
 };
 use inference_types::{DomainError, ModelEntry, Settings, ValidationReport};
 use tracing::{error, info, warn};
@@ -111,6 +112,7 @@ fn build_engine(settings: &Settings) -> Arc<Engine> {
     )));
     let system_monitor = Arc::new(OsSystemMonitor::new());
     let port_probe = Arc::new(TcpPortProbe::new());
+    let chat_client = Arc::new(HttpOpenAiChatClient::new());
 
     Arc::new(Engine::new(EngineEdges {
         clock,
@@ -118,6 +120,7 @@ fn build_engine(settings: &Settings) -> Arc<Engine> {
         process_runner,
         system_monitor,
         port_probe,
+        chat_client,
     }))
 }
 

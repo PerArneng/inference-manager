@@ -44,6 +44,8 @@ pub struct ModelEntry {
     pub process: Option<RunningProcess>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uptime_secs: Option<u64>,
+    #[serde(default)]
+    pub chat_available: bool,
 }
 
 impl ModelEntry {
@@ -64,6 +66,7 @@ impl ModelEntry {
             status: ModelStatus::Stopped,
             process: None,
             uptime_secs: None,
+            chat_available: false,
         }
     }
 
@@ -84,6 +87,7 @@ impl ModelEntry {
             status: ModelStatus::Invalid,
             process: None,
             uptime_secs: None,
+            chat_available: false,
         }
     }
 }

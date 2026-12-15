@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use inference_core::testing::{
-    FakePortProbe, FakeProcessRunner, FakeSystemMonitor, ManualClock, MemoryModelCatalog,
+    FakeOpenAiChatClient, FakePortProbe, FakeProcessRunner, FakeSystemMonitor, ManualClock,
+    MemoryModelCatalog,
 };
 use inference_core::{Engine, EngineEdges};
 use inference_types::{GpuInfo, GpuVendor, MemoryInfo, ModelStatus};
@@ -78,6 +79,7 @@ async fn websocket_streams_adaptive_cadence_and_startup_transition() {
         process_runner,
         system_monitor,
         port_probe: Arc::clone(&port_probe) as _,
+        chat_client: Arc::new(FakeOpenAiChatClient::new()),
     }));
 
     // Start model-a while port 7331 is not yet ready -> status is Starting.

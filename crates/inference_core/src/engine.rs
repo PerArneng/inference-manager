@@ -2,12 +2,15 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use inference_types::{
-    DomainError, ModelEntry, ModelStatus, ModelValidationEntry, RunningProcess, SystemStatus,
-    SystemTelemetry, ValidationReport,
+    ChatMessage, ChatResponse, DomainError, ModelEntry, ModelStatus, ModelValidationEntry,
+    RunningProcess, SystemStatus, SystemTelemetry, ValidationReport,
 };
 use tracing::{info, warn};
 
-use crate::{schema_json, Clock, ModelCatalog, PortProbe, ProcessRunner, SystemMonitor};
+use crate::{
+    is_openai_api_type, schema_json, Clock, ModelCatalog, OpenAiChatClient, PortProbe,
+    ProcessRunner, SystemMonitor,
+};
 
 /// Injected edge collaborators required to construct an [`Engine`].
 pub struct EngineEdges {
@@ -16,6 +19,7 @@ pub struct EngineEdges {
     pub process_runner: Arc<dyn ProcessRunner>,
     pub system_monitor: Arc<dyn SystemMonitor>,
     pub port_probe: Arc<dyn PortProbe>,
+    pub chat_client: Arc<dyn OpenAiChatClient>,
 }
 
 /// Single core facade coordinating model catalog discovery, validation,
@@ -49,7 +53,13 @@ impl Engine {
             .into_iter()
             .map(|entry| {
                 let proc = running_by_id.get(&entry.id);
-                enrich_model_entry(entry, proc, self.edges.port_probe.as_ref(), now)
+                enrich_model_entry(
+                    entry,
+                    proc,
+                    self.edges.port_probe.as_ref(),
+                    self.edges.chat_client.as_ref(),
+                    now,
+                )
             })
             .collect())
     }
@@ -69,6 +79,7 @@ impl Engine {
             entry,
             running.as_ref(),
             self.edges.port_probe.as_ref(),
+            self.edges.chat_client.as_ref(),
             now,
         ))
     }
@@ -159,6 +170,60 @@ impl Engine {
         Ok(())
     }
 
+    /// Send a non-streaming smoke-test chat request to a running OpenAI-compatible model.
+    pub fn chat_model(
+        &self,
+        id: &str,
+        messages: &[ChatMessage],
+    ) -> Result<ChatResponse, DomainError> {
+        if messages.is_empty() || messages.iter().all(|m| m.content.trim().is_empty()) {
+            return Err(DomainError::Validation(
+                "chat messages must not be empty".to_string(),
+            ));
+        }
+
+        let entry = self
+            .edges
+            .catalog
+            .get(id)?
+            .ok_or_else(|| DomainError::ModelNotFound { id: id.to_string() })?;
+
+        let config = match (&entry.config, entry.valid) {
+            (Some(cfg), true) => cfg,
+            _ => {
+                return Err(DomainError::InvalidModelConfig {
+                    id: entry.id,
+                    issues: entry.issues,
+                });
+            }
+        };
+
+        if !is_openai_api_type(&config.api_type) {
+            return Err(DomainError::Validation(format!(
+                "model `{id}` uses apiType `{}` which is not OpenAI-compatible",
+                config.api_type
+            )));
+        }
+
+        let proc = self
+            .edges
+            .process_runner
+            .get_running(id)?
+            .ok_or_else(|| DomainError::NotRunning { id: id.to_string() })?;
+
+        if !self.edges.port_probe.is_ready(proc.port) {
+            return Err(DomainError::NotRunning { id: id.to_string() });
+        }
+
+        let discovered = self.edges.chat_client.check_available(proc.port);
+        let model_name = match discovered.as_deref() {
+            Some(name) if !name.trim().is_empty() => name,
+            _ => config.name.as_str(),
+        };
+
+        self.edges.chat_client.chat(proc.port, model_name, messages)
+    }
+
     /// Return currently active (starting or running) models.
     pub fn loaded_models(&self) -> Result<Vec<ModelEntry>, DomainError> {
         let models = self.list_models()?;
@@ -224,6 +289,7 @@ fn enrich_model_entry(
     mut entry: ModelEntry,
     running: Option<&RunningProcess>,
     port_probe: &dyn PortProbe,
+    chat_client: &dyn OpenAiChatClient,
     now_unix_secs: u64,
 ) -> ModelEntry {
     if let Some(proc) = running {
@@ -236,15 +302,23 @@ fn enrich_model_entry(
             ModelStatus::Starting
         };
         entry.uptime_secs = Some(now_unix_secs.saturating_sub(proc.started_at_unix_secs));
+        entry.chat_available = ready
+            && entry
+                .config
+                .as_ref()
+                .is_some_and(|cfg| is_openai_api_type(&cfg.api_type))
+            && chat_client.check_available(proc.port).is_some();
         entry.process = Some(enriched_proc);
     } else if !entry.valid {
         entry.status = ModelStatus::Invalid;
         entry.process = None;
         entry.uptime_secs = None;
+        entry.chat_available = false;
     } else {
         entry.status = ModelStatus::Stopped;
         entry.process = None;
         entry.uptime_secs = None;
+        entry.chat_available = false;
     }
     entry
 }

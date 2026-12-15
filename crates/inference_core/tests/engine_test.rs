@@ -3,10 +3,11 @@
 use std::sync::Arc;
 
 use inference_core::testing::{
-    FakePortProbe, FakeProcessRunner, FakeSystemMonitor, ManualClock, MemoryModelCatalog,
+    FakeOpenAiChatClient, FakePortProbe, FakeProcessRunner, FakeSystemMonitor, ManualClock,
+    MemoryModelCatalog,
 };
 use inference_core::{Engine, EngineEdges};
-use inference_types::{DomainError, GpuInfo, GpuVendor, MemoryInfo, ModelStatus};
+use inference_types::{ChatMessage, DomainError, GpuInfo, GpuVendor, MemoryInfo, ModelStatus};
 
 const MODEL_A_YAML: &str = r#"
 name: model-a
@@ -84,6 +85,7 @@ fn make_engine() -> (Engine, Arc<ManualClock>, Arc<FakeProcessRunner>) {
         process_runner: process_runner.clone(),
         system_monitor,
         port_probe,
+        chat_client: Arc::new(FakeOpenAiChatClient::new()),
     });
 
     (engine, clock, process_runner)
@@ -242,6 +244,7 @@ fn transitions_from_stopped_to_starting_to_running_as_port_becomes_ready() {
         process_runner,
         system_monitor,
         port_probe: port_probe.clone(),
+        chat_client: Arc::new(FakeOpenAiChatClient::new()),
     });
 
     // Initially stopped.
@@ -310,6 +313,7 @@ fn propagates_edge_errors_cleanly() {
         process_runner: Arc::new(FakeProcessRunner::new()),
         system_monitor: Arc::new(FakeSystemMonitor::failing("gpu driver unavailable")),
         port_probe: Arc::new(FakePortProbe::new()),
+        chat_client: Arc::new(FakeOpenAiChatClient::new()),
     });
 
     assert_eq!(
@@ -321,4 +325,160 @@ fn propagates_edge_errors_cleanly() {
         DomainError::Telemetry("gpu driver unavailable".to_string())
     );
     assert!(engine.schema_json().contains("draft/2020-12/schema"));
+}
+
+#[test]
+fn populates_chat_available_only_for_running_reachable_openai_models() {
+    let clock = Arc::new(ManualClock::new(1_700_000_000));
+    let catalog = Arc::new(
+        MemoryModelCatalog::default()
+            .with_yaml("model-a", MODEL_A_YAML)
+            .with_yaml("model-c", MODEL_C_OTHER_PORT_YAML),
+    );
+    let port_probe = Arc::new(FakePortProbe::unready());
+    let chat_client = Arc::new(FakeOpenAiChatClient::unavailable());
+
+    let engine = Engine::new(EngineEdges {
+        clock,
+        catalog,
+        process_runner: Arc::new(FakeProcessRunner::new()),
+        system_monitor: Arc::new(FakeSystemMonitor::default()),
+        port_probe: port_probe.clone(),
+        chat_client: chat_client.clone(),
+    });
+
+    // Stopped OpenAI model -> chat_available is false.
+    assert!(!engine.get_model("model-a").unwrap().chat_available);
+
+    // Starting OpenAI model (port not ready) -> chat_available is false even if chat_client says available.
+    engine.start_model("model-a").unwrap();
+    chat_client.set_available(7331, Some("qwen-local".to_string()));
+    assert_eq!(
+        engine.get_model("model-a").unwrap().status,
+        ModelStatus::Starting
+    );
+    assert!(!engine.get_model("model-a").unwrap().chat_available);
+
+    // Running OpenAI model with reachable /v1/models -> chat_available is true.
+    port_probe.set_ready(7331, true);
+    let running_a = engine.get_model("model-a").unwrap();
+    assert_eq!(running_a.status, ModelStatus::Running);
+    assert!(running_a.chat_available);
+
+    // Running OpenAI model when /v1/models becomes unreachable -> chat_available is false.
+    chat_client.set_available(7331, None);
+    assert!(!engine.get_model("model-a").unwrap().chat_available);
+
+    // Running non-OpenAI (Ollama) model -> chat_available is always false.
+    port_probe.set_ready(7332, true);
+    chat_client.set_available(7332, Some("ollama-model".to_string()));
+    engine.start_model("model-c").unwrap();
+    let running_c = engine.get_model("model-c").unwrap();
+    assert_eq!(running_c.status, ModelStatus::Running);
+    assert!(!running_c.chat_available);
+}
+
+#[test]
+fn chat_model_happy_path_fallback_and_validation_errors() {
+    let clock = Arc::new(ManualClock::new(1_700_000_000));
+    let catalog = Arc::new(
+        MemoryModelCatalog::default()
+            .with_yaml("model-a", MODEL_A_YAML)
+            .with_yaml("model-c", MODEL_C_OTHER_PORT_YAML)
+            .with_yaml("broken", INVALID_MODEL_YAML),
+    );
+    let port_probe = Arc::new(FakePortProbe::new());
+    let chat_client = Arc::new(FakeOpenAiChatClient::new());
+    chat_client.set_available(7331, Some("discovered-qwen".to_string()));
+    chat_client.set_reply("Hello from local model!");
+    chat_client.set_latency_ms(128);
+
+    let engine = Engine::new(EngineEdges {
+        clock,
+        catalog,
+        process_runner: Arc::new(FakeProcessRunner::new()),
+        system_monitor: Arc::new(FakeSystemMonitor::default()),
+        port_probe: port_probe.clone(),
+        chat_client: chat_client.clone(),
+    });
+
+    let msg = vec![ChatMessage {
+        role: "user".to_string(),
+        content: "ping".to_string(),
+    }];
+
+    // Empty messages rejected.
+    let empty_err = engine.chat_model("model-a", &[]).expect_err("empty");
+    assert!(matches!(empty_err, DomainError::Validation(_)));
+
+    let blank_err = engine
+        .chat_model(
+            "model-a",
+            &[ChatMessage {
+                role: "user".to_string(),
+                content: "   ".to_string(),
+            }],
+        )
+        .expect_err("blank");
+    assert!(matches!(blank_err, DomainError::Validation(_)));
+
+    // Missing model rejected.
+    let missing_err = engine.chat_model("missing", &msg).expect_err("missing");
+    assert_eq!(
+        missing_err,
+        DomainError::ModelNotFound {
+            id: "missing".to_string()
+        }
+    );
+
+    // Invalid model config rejected.
+    let invalid_err = engine.chat_model("broken", &msg).expect_err("invalid");
+    assert!(matches!(
+        invalid_err,
+        DomainError::InvalidModelConfig { .. }
+    ));
+
+    // Stopped OpenAI model rejected.
+    let stopped_err = engine.chat_model("model-a", &msg).expect_err("stopped");
+    assert_eq!(
+        stopped_err,
+        DomainError::NotRunning {
+            id: "model-a".to_string()
+        }
+    );
+
+    // Non-OpenAI model rejected even when running.
+    engine.start_model("model-c").unwrap();
+    let non_openai_err = engine.chat_model("model-c", &msg).expect_err("non-openai");
+    assert!(matches!(non_openai_err, DomainError::Validation(_)));
+
+    // Starting (port not ready) OpenAI model rejected.
+    port_probe.set_ready(7331, false);
+    engine.start_model("model-a").unwrap();
+    let starting_err = engine.chat_model("model-a", &msg).expect_err("starting");
+    assert_eq!(
+        starting_err,
+        DomainError::NotRunning {
+            id: "model-a".to_string()
+        }
+    );
+
+    // Running OpenAI model succeeds using discovered model id.
+    port_probe.set_ready(7331, true);
+    let resp = engine.chat_model("model-a", &msg).expect("chat succeeds");
+    assert_eq!(resp.reply, "Hello from local model!");
+    assert_eq!(resp.model, "discovered-qwen");
+    assert_eq!(resp.latency_ms, 128);
+
+    // Falls back to cfg.name when check_available returns empty string.
+    chat_client.set_available(7331, Some(String::new()));
+    let resp_fallback = engine
+        .chat_model("model-a", &msg)
+        .expect("chat fallback succeeds");
+    assert_eq!(resp_fallback.model, "model-a");
+
+    // Propagates upstream chat error cleanly.
+    chat_client.fail_chat_with("upstream 500");
+    let chat_err = engine.chat_model("model-a", &msg).expect_err("chat error");
+    assert_eq!(chat_err, DomainError::Chat("upstream 500".to_string()));
 }

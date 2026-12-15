@@ -7,7 +7,8 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use inference_core::Engine;
 use inference_types::{
-    DomainError, ModelEntry, RunningProcess, SystemStatus, SystemTelemetry, ValidationReport,
+    ChatRequest, ChatResponse, DomainError, ModelEntry, RunningProcess, SystemStatus,
+    SystemTelemetry, ValidationReport,
 };
 use serde::{Deserialize, Serialize};
 
@@ -48,6 +49,7 @@ pub fn build_router(engine: Arc<Engine>) -> Router {
         .route("/api/v1/models", get(list_models_handler))
         .route("/api/v1/models/{id}/start", post(start_model_handler))
         .route("/api/v1/models/{id}/stop", post(stop_model_handler))
+        .route("/api/v1/models/{id}/chat", post(chat_model_handler))
         .route("/api/v1/telemetry", get(telemetry_handler))
         .route("/api/v1/validate", get(validate_handler))
         .route("/api/v1/schema", get(schema_handler))
@@ -108,6 +110,15 @@ async fn stop_model_handler(
         id,
         status: "stopped".to_string(),
     }))
+}
+
+async fn chat_model_handler(
+    State(engine): State<Arc<Engine>>,
+    Path(id): Path<String>,
+    Json(req): Json<ChatRequest>,
+) -> Result<Json<ChatResponse>, ApiError> {
+    let resp = run_engine(engine, move |e| e.chat_model(&id, &req.messages)).await?;
+    Ok(Json(resp))
 }
 
 async fn telemetry_handler(

@@ -1,4 +1,5 @@
 mod catalog;
+mod chat;
 mod clock;
 mod engine;
 mod probe;
@@ -11,6 +12,7 @@ pub mod telemetry_parsers;
 pub mod testing;
 
 pub use catalog::ModelCatalog;
+pub use chat::{is_openai_api_type, OpenAiChatClient};
 pub use clock::Clock;
 pub use engine::{Engine, EngineEdges};
 pub use probe::PortProbe;

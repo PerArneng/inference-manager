@@ -1,3 +1,4 @@
+mod chat;
 mod config;
 mod error;
 mod model;
@@ -5,6 +6,7 @@ mod settings;
 mod telemetry;
 mod validation;
 
+pub use chat::{ChatMessage, ChatRequest, ChatResponse};
 pub use config::{
     InferenceConfig, StartCommand, DEFAULT_INFERENCE_DIR, DEFAULT_INFERENCE_PORT,
     DEFAULT_MANAGER_HOST, DEFAULT_MANAGER_PORT, DEFAULT_STOP_TIMEOUT_SECS,

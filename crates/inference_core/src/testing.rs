@@ -3,11 +3,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use inference_types::{
-    DomainError, GpuInfo, InferenceConfig, MemoryInfo, ModelEntry, RunningProcess, SystemTelemetry,
+    ChatMessage, ChatResponse, DomainError, GpuInfo, InferenceConfig, MemoryInfo, ModelEntry,
+    RunningProcess, SystemTelemetry,
 };
 
 use crate::{
-    validate_inference_yaml, Clock, ModelCatalog, PortProbe, ProcessRunner, SystemMonitor,
+    validate_inference_yaml, Clock, ModelCatalog, OpenAiChatClient, PortProbe, ProcessRunner,
+    SystemMonitor,
 };
 
 /// Deterministic in-memory [`Clock`] for tests.
@@ -351,5 +353,152 @@ impl PortProbe for FakePortProbe {
             .ok()
             .and_then(|guard| guard.get(&port).copied())
             .unwrap_or(self.default_ready)
+    }
+}
+
+/// Recorded invocation made to [`FakeOpenAiChatClient::chat`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedChatCall {
+    pub port: u16,
+    pub model: String,
+    pub messages: Vec<ChatMessage>,
+}
+
+#[derive(Debug)]
+struct FakeChatState {
+    default_available: Option<String>,
+    availability_overrides: BTreeMap<u16, Option<String>>,
+    reply: Option<String>,
+    latency_ms: u64,
+    fail_chat: Option<String>,
+    calls: Vec<RecordedChatCall>,
+}
+
+/// Configurable in-memory [`OpenAiChatClient`] for unit and integration tests.
+///
+/// Defaults to reporting every port as available with model id `"fake-model"` and
+/// echoing the last message content; use [`FakeOpenAiChatClient::unavailable`],
+/// [`FakeOpenAiChatClient::set_available`], [`FakeOpenAiChatClient::set_reply`], or
+/// [`FakeOpenAiChatClient::fail_chat_with`] to customize behavior.
+#[derive(Debug)]
+pub struct FakeOpenAiChatClient {
+    state: Mutex<FakeChatState>,
+}
+
+impl Default for FakeOpenAiChatClient {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FakeOpenAiChatClient {
+    /// Construct a client that reports every port as available with model `"fake-model"`.
+    pub fn new() -> Self {
+        Self::with_default(Some("fake-model".to_string()))
+    }
+
+    /// Construct a client that reports every port as unavailable (`None`) by default.
+    pub fn unavailable() -> Self {
+        Self::with_default(None)
+    }
+
+    /// Construct a client with an explicit default availability response.
+    pub fn with_default(default_available: Option<String>) -> Self {
+        Self {
+            state: Mutex::new(FakeChatState {
+                default_available,
+                availability_overrides: BTreeMap::new(),
+                reply: None,
+                latency_ms: 42,
+                fail_chat: None,
+                calls: Vec::new(),
+            }),
+        }
+    }
+
+    /// Override availability for a specific port (`Some(model_id)` or `None`).
+    pub fn set_available(&self, port: u16, model_id: Option<String>) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.availability_overrides.insert(port, model_id);
+        }
+    }
+
+    /// Configure a fixed assistant reply string.
+    pub fn set_reply(&self, reply: impl Into<String>) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.reply = Some(reply.into());
+        }
+    }
+
+    /// Configure the reported `latency_ms` on successful chat calls.
+    pub fn set_latency_ms(&self, latency_ms: u64) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.latency_ms = latency_ms;
+        }
+    }
+
+    /// Configure `chat` calls to fail with `DomainError::Chat(message)`.
+    pub fn fail_chat_with(&self, message: impl Into<String>) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.fail_chat = Some(message.into());
+        }
+    }
+
+    /// Return all recorded `chat` calls in order.
+    pub fn recorded_calls(&self) -> Vec<RecordedChatCall> {
+        self.state
+            .lock()
+            .map(|g| g.calls.clone())
+            .unwrap_or_default()
+    }
+}
+
+impl OpenAiChatClient for FakeOpenAiChatClient {
+    fn check_available(&self, port: u16) -> Option<String> {
+        let guard = self.state.lock().ok()?;
+        if let Some(overridden) = guard.availability_overrides.get(&port) {
+            overridden.clone()
+        } else {
+            guard.default_available.clone()
+        }
+    }
+
+    fn chat(
+        &self,
+        port: u16,
+        model: &str,
+        messages: &[ChatMessage],
+    ) -> Result<ChatResponse, DomainError> {
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| DomainError::Chat("chat client lock poisoned".to_string()))?;
+
+        guard.calls.push(RecordedChatCall {
+            port,
+            model: model.to_string(),
+            messages: messages.to_vec(),
+        });
+
+        if let Some(msg) = guard.fail_chat.as_ref() {
+            return Err(DomainError::Chat(msg.clone()));
+        }
+
+        let reply = match guard.reply.as_ref() {
+            Some(canned) => canned.clone(),
+            None => {
+                let last = messages
+                    .last()
+                    .map(|m| m.content.as_str())
+                    .unwrap_or_default();
+                format!("echo: {last}")
+            }
+        };
+
+        Ok(ChatResponse {
+            reply,
+            model: model.to_string(),
+            latency_ms: guard.latency_ms,
+        })
     }
 }

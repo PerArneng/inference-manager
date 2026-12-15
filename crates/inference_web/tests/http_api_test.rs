@@ -6,15 +6,16 @@ use axum::body::Body;
 use http::{header, Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use inference_core::testing::{
-    FakePortProbe, FakeProcessRunner, FakeSystemMonitor, ManualClock, MemoryModelCatalog,
+    FakeOpenAiChatClient, FakePortProbe, FakeProcessRunner, FakeSystemMonitor, ManualClock,
+    MemoryModelCatalog,
 };
 use inference_core::{Engine, EngineEdges};
 use inference_types::{
-    GpuInfo, GpuVendor, MemoryInfo, ModelEntry, ModelStatus, RunningProcess, SystemStatus,
-    SystemTelemetry, ValidationReport,
+    ChatResponse, GpuInfo, GpuVendor, MemoryInfo, ModelEntry, ModelStatus, RunningProcess,
+    SystemStatus, SystemTelemetry, ValidationReport,
 };
 use inference_web::{build_router, HealthResponse, StopResponse};
-use serde_json::Value;
+use serde_json::{json, Value};
 use tower::ServiceExt;
 
 const MODEL_A_YAML: &str = r#"
@@ -95,6 +96,7 @@ fn make_engine() -> (Arc<Engine>, Arc<ManualClock>, Arc<FakeProcessRunner>) {
         process_runner: Arc::clone(&process_runner) as _,
         system_monitor,
         port_probe: Arc::new(FakePortProbe::new()),
+        chat_client: Arc::new(FakeOpenAiChatClient::new()),
     }));
 
     (engine, clock, process_runner)
@@ -109,6 +111,25 @@ async fn send_request(
         .method(method)
         .uri(uri)
         .body(Body::empty())
+        .unwrap();
+    let response = router.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let headers = response.headers().clone();
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    (status, headers, body.to_vec())
+}
+
+async fn send_json_request(
+    router: &axum::Router,
+    method: Method,
+    uri: &str,
+    payload: &Value,
+) -> (StatusCode, http::HeaderMap, Vec<u8>) {
+    let request = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(serde_json::to_vec(payload).unwrap()))
         .unwrap();
     let response = router.clone().oneshot(request).await.unwrap();
     let status = response.status();
@@ -301,6 +322,7 @@ async fn internal_edge_failures_return_500_json() {
         process_runner,
         system_monitor,
         port_probe: Arc::new(FakePortProbe::new()),
+        chat_client: Arc::new(FakeOpenAiChatClient::new()),
     }));
     let router = build_router(engine);
 
@@ -318,4 +340,135 @@ async fn internal_edge_failures_return_500_json() {
         .as_str()
         .unwrap()
         .contains("sensor unavailable"));
+}
+
+const MODEL_OLLAMA_YAML: &str = r#"
+name: model-ollama
+description: Non-OpenAI model on port 7332
+port: 7332
+apiType: Ollama
+start:
+  command: ./run-ollama.sh
+"#;
+
+#[tokio::test]
+async fn chat_endpoint_and_chat_available_flag() {
+    let clock = Arc::new(ManualClock::new(1_700_000_000));
+    let catalog = Arc::new(
+        MemoryModelCatalog::default()
+            .with_yaml("model-a", MODEL_A_YAML)
+            .with_yaml("model-ollama", MODEL_OLLAMA_YAML),
+    );
+    let chat_client = Arc::new(FakeOpenAiChatClient::unavailable());
+    chat_client.set_reply("Smoke test OK");
+    chat_client.set_latency_ms(87);
+
+    let engine = Arc::new(Engine::new(EngineEdges {
+        clock,
+        catalog,
+        process_runner: Arc::new(FakeProcessRunner::new()),
+        system_monitor: Arc::new(FakeSystemMonitor::default()),
+        port_probe: Arc::new(FakePortProbe::new()),
+        chat_client: Arc::clone(&chat_client) as _,
+    }));
+    let router = build_router(Arc::clone(&engine));
+
+    // Stopped OpenAI model -> chatAvailable is false, chat endpoint returns 409 not_running.
+    let (status, _, body) = send_request(&router, Method::GET, "/api/v1/models").await;
+    assert_eq!(status, StatusCode::OK);
+    let raw_models: Vec<Value> = serde_json::from_slice(&body).unwrap();
+    assert_eq!(raw_models[0]["id"], "model-a");
+    assert_eq!(raw_models[0]["chatAvailable"], json!(false));
+
+    let chat_payload = json!({
+        "messages": [
+            { "role": "user", "content": "Hello!" }
+        ]
+    });
+    let (status, _, body) = send_json_request(
+        &router,
+        Method::POST,
+        "/api/v1/models/model-a/chat",
+        &chat_payload,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let err: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(err["error"], "not_running");
+
+    // Start model-a while OpenAI probe is still unavailable -> chatAvailable is false.
+    let (status, _, _) = send_request(&router, Method::POST, "/api/v1/models/model-a/start").await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _, body) = send_request(&router, Method::GET, "/api/v1/models").await;
+    assert_eq!(status, StatusCode::OK);
+    let raw_models: Vec<Value> = serde_json::from_slice(&body).unwrap();
+    assert_eq!(raw_models[0]["chatAvailable"], json!(false));
+
+    // Mark port 7331 OpenAI API available -> chatAvailable flips to true.
+    chat_client.set_available(7331, Some("qwen-local".to_string()));
+    let (status, _, body) = send_request(&router, Method::GET, "/api/v1/models").await;
+    assert_eq!(status, StatusCode::OK);
+    let raw_models: Vec<Value> = serde_json::from_slice(&body).unwrap();
+    assert_eq!(raw_models[0]["chatAvailable"], json!(true));
+
+    // Happy path chat -> 200 OK with ChatResponse (camelCase latencyMs).
+    let (status, _, body) = send_json_request(
+        &router,
+        Method::POST,
+        "/api/v1/models/model-a/chat",
+        &chat_payload,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let raw_resp: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(raw_resp["latencyMs"], json!(87));
+    let chat_resp: ChatResponse = serde_json::from_slice(&body).unwrap();
+    assert_eq!(chat_resp.reply, "Smoke test OK");
+    assert_eq!(chat_resp.model, "qwen-local");
+    assert_eq!(chat_resp.latency_ms, 87);
+
+    // Empty messages -> 400 validation_error.
+    let (status, _, body) = send_json_request(
+        &router,
+        Method::POST,
+        "/api/v1/models/model-a/chat",
+        &json!({ "messages": [] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let err: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(err["error"], "validation_error");
+
+    // Non-OpenAI model -> 400 validation_error even when running.
+    let (status, _, _) =
+        send_request(&router, Method::POST, "/api/v1/models/model-ollama/start").await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, body) = send_json_request(
+        &router,
+        Method::POST,
+        "/api/v1/models/model-ollama/chat",
+        &chat_payload,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let err: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(err["error"], "validation_error");
+
+    // Upstream chat failure -> 502 chat_error.
+    chat_client.fail_chat_with("connection reset by peer");
+    let (status, _, body) = send_json_request(
+        &router,
+        Method::POST,
+        "/api/v1/models/model-a/chat",
+        &chat_payload,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    let err: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(err["error"], "chat_error");
+    assert!(err["message"]
+        .as_str()
+        .unwrap()
+        .contains("connection reset by peer"));
 }

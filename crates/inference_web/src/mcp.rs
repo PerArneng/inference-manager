@@ -164,6 +164,10 @@ fn domain_error_to_tool_result(err: DomainError) -> CallToolResult {
             "error": "validation_error",
             "message": err.to_string(),
         }),
+        DomainError::Chat(_) => serde_json::json!({
+            "error": "chat_error",
+            "message": err.to_string(),
+        }),
         DomainError::Settings(_) => serde_json::json!({
             "error": "settings_error",
             "message": err.to_string(),
