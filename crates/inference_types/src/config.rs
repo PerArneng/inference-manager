@@ -42,5 +42,7 @@ pub struct InferenceConfig {
     pub huggingface_url: Option<String>,
     pub port: u16,
     pub api_type: String,
+    #[serde(rename = "contextLength")]
+    pub context_length: u64,
     pub start: StartCommand,
 }

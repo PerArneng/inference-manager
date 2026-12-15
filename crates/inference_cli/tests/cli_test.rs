@@ -11,6 +11,7 @@ name: cli-test-model
 description: Valid model for CLI tests
 port: 7331
 apiType: OpenAI
+contextLength: 32768
 start:
   command: sh
   args: ["-c", "sleep 1"]
@@ -85,6 +86,7 @@ fn cli_list_json_outputs_discovered_models() {
     let array = parsed.as_array().expect("expected JSON array");
     assert_eq!(array.len(), 1);
     assert_eq!(array[0]["id"], "alpha");
+    assert_eq!(array[0]["config"]["contextLength"], 32768);
 }
 
 #[test]

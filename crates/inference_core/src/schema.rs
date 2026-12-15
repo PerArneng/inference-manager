@@ -68,6 +68,7 @@ url: https://github.com/ggml-org/llama.cpp
 huggingfaceUrl: https://huggingface.co/Qwen/Qwen3-30B-A3B
 port: 7331
 apiType: OpenAI
+contextLength: 131072
 start:
   command: ./run-server.sh
   args:
@@ -83,6 +84,7 @@ name: minimal-model
 description: Minimal valid configuration
 port: 7331
 apiType: OpenAI
+contextLength: 32768
 start:
   command: ./start.sh
 "#;
@@ -112,6 +114,7 @@ start:
         );
         assert_eq!(config.port, 7331);
         assert_eq!(config.api_type, "OpenAI");
+        assert_eq!(config.context_length, 131072);
         assert_eq!(config.start.command, "./run-server.sh");
         assert_eq!(config.start.args, vec!["--port", "7331"]);
         assert_eq!(
@@ -130,6 +133,7 @@ start:
         let config =
             validate_inference_yaml(VALID_MINIMAL_YAML).expect("minimal config should be valid");
         assert_eq!(config.name, "minimal-model");
+        assert_eq!(config.context_length, 32768);
         assert!(config.url.is_none());
         assert!(config.huggingface_url.is_none());
         assert!(config.start.args.is_empty());
@@ -152,7 +156,7 @@ name: incomplete
 "#;
         let issues = validate_inference_yaml(yaml).expect_err("missing required fields");
         assert!(
-            issues.len() >= 4,
+            issues.len() >= 5,
             "expected multiple issues, got {issues:?}"
         );
     }
@@ -164,6 +168,7 @@ name: bad-port
 description: Zero port
 port: 0
 apiType: OpenAI
+contextLength: 32768
 start:
   command: ./run.sh
 "#;
@@ -175,6 +180,7 @@ name: bad-port
 description: Too high port
 port: 70000
 apiType: OpenAI
+contextLength: 32768
 start:
   command: ./run.sh
 "#;
@@ -189,6 +195,7 @@ name: unknown-field-test
 description: Has extra properties
 port: 7331
 apiType: OpenAI
+contextLength: 32768
 extraTopLevel: true
 start:
   command: ./run.sh
@@ -206,6 +213,7 @@ description: Bad URL format
 url: not-a-valid-uri
 port: 7331
 apiType: OpenAI
+contextLength: 32768
 start:
   command: ./run.sh
 "#;
@@ -220,6 +228,7 @@ name: ""
 description: "ok"
 port: 7331
 apiType: ""
+contextLength: 32768
 start:
   command: ""
 "#;
@@ -227,5 +236,50 @@ start:
         assert!(issues.iter().any(|i| i.path == "/name"));
         assert!(issues.iter().any(|i| i.path == "/apiType"));
         assert!(issues.iter().any(|i| i.path == "/start/command"));
+    }
+
+    #[test]
+    fn rejects_missing_context_length() {
+        let yaml = r#"
+name: missing-ctx
+description: Missing contextLength field
+port: 7331
+apiType: OpenAI
+start:
+  command: ./run.sh
+"#;
+        let issues = validate_inference_yaml(yaml).expect_err("missing contextLength should fail");
+        assert!(
+            issues.iter().any(|i| i.message.contains("contextLength")),
+            "expected contextLength error, got {issues:?}"
+        );
+    }
+
+    #[test]
+    fn rejects_zero_negative_and_non_integer_context_length() {
+        for (label, raw_value) in [
+            ("zero", "0"),
+            ("negative", "-4096"),
+            ("float", "32768.5"),
+            ("string", "\"32768\""),
+        ] {
+            let yaml = format!(
+                r#"
+name: bad-ctx-{label}
+description: Invalid contextLength ({label})
+port: 7331
+apiType: OpenAI
+contextLength: {raw_value}
+start:
+  command: ./run.sh
+"#
+            );
+            let issues = validate_inference_yaml(&yaml)
+                .expect_err("invalid contextLength should fail validation");
+            assert!(
+                issues.iter().any(|i| i.path == "/contextLength"),
+                "expected /contextLength issue for {label}, got {issues:?}"
+            );
+        }
     }
 }

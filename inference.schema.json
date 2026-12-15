@@ -10,6 +10,7 @@
     "description",
     "port",
     "apiType",
+    "contextLength",
     "start"
   ],
   "properties": {
@@ -46,6 +47,11 @@
       "type": "string",
       "minLength": 1,
       "description": "Free-text API protocol identifier (e.g. OpenAI, Ollama, Anthropic)."
+    },
+    "contextLength": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Configured maximum context length in tokens (e.g. 32768, 131072)."
     },
     "start": {
       "type": "object",

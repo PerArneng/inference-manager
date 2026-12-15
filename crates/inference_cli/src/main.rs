@@ -260,8 +260,13 @@ fn print_model_list(models: &[ModelEntry], json: bool) -> Result<(), DomainError
         match &entry.config {
             Some(config) => {
                 print_line(&format!(
-                    "{}\t{:?}\tport={}\tapi={}\tname={}",
-                    entry.id, entry.status, config.port, config.api_type, config.name
+                    "{}\t{:?}\tport={}\tapi={}\tctx={}\tname={}",
+                    entry.id,
+                    entry.status,
+                    config.port,
+                    config.api_type,
+                    config.context_length,
+                    config.name
                 ));
             }
             None => {

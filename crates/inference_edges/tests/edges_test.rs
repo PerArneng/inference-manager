@@ -16,6 +16,7 @@ name: alpha-model
 description: Valid alpha inference model
 port: 7331
 apiType: OpenAI
+contextLength: 32768
 start:
   command: sh
   args:
@@ -44,6 +45,7 @@ fn make_entry(id: &str, dir: &Path, port: u16, script: &str) -> (ModelEntry, Inf
         huggingface_url: None,
         port,
         api_type: "OpenAI".to_string(),
+        context_length: 32768,
         start: StartCommand {
             command: "sh".to_string(),
             args: vec!["-c".to_string(), script.to_string()],

@@ -67,6 +67,7 @@ url: https://github.com/ggml-org/llama.cpp
 huggingfaceUrl: https://huggingface.co/Qwen/Qwen3-30B-A3B
 port: 7331
 apiType: OpenAI
+contextLength: 32768
 start:
   command: ./run-server.sh
   args:
@@ -82,6 +83,7 @@ start:
 | `huggingfaceUrl` | No | Link to the model repository on Hugging Face |
 | `port` | Yes | Port the inference server listens on (standardized default: `7331`) |
 | `apiType` | Yes | Free-text API protocol identifier (e.g. `OpenAI`, `Ollama`, `Anthropic`) |
+| `contextLength` | Yes | Configured maximum context length in tokens (e.g. `32768`, `131072`) |
 | `start` | Yes | `{ command, args?, env?, cwd? }` used to launch the engine |
 
 ## Ports

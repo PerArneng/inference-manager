@@ -19,6 +19,7 @@ name: model-a
 description: Primary model on standardized port
 port: 7331
 apiType: OpenAI
+contextLength: 32768
 start:
   command: ./run-a.sh
 "#;

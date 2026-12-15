@@ -16,6 +16,7 @@ url: https://example.com/engine-a
 huggingfaceUrl: https://huggingface.co/example/model-a
 port: 7331
 apiType: OpenAI
+contextLength: 131072
 start:
   command: ./run-a.sh
   args:
@@ -28,6 +29,7 @@ name: model-b
 description: Second model sharing port 7331
 port: 7331
 apiType: OpenAI
+contextLength: 32768
 start:
   command: ./run-b.sh
 "#;
@@ -37,6 +39,7 @@ name: model-c
 description: Secondary model on port 7332
 port: 7332
 apiType: Ollama
+contextLength: 65536
 start:
   command: ./run-c.sh
 "#;

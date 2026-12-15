@@ -387,6 +387,12 @@
       border-color: rgba(245, 158, 11, 0.35);
     }
 
+    .tag-violet {
+      color: var(--violet);
+      background: rgba(167, 139, 250, 0.14);
+      border-color: rgba(167, 139, 250, 0.35);
+    }
+
     /* Progress & stacked bars */
     .bar-block {
       display: flex;
@@ -455,6 +461,75 @@
       display: flex;
       flex-wrap: wrap;
       gap: 8px;
+    }
+
+    /* GPU radial arc dials */
+    .gpu-dials {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .gpu-dial {
+      flex: 1 1 112px;
+      min-width: 108px;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 8px 10px 6px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .gpu-dial.muted {
+      opacity: 0.6;
+    }
+
+    .gpu-dial-svg {
+      width: 96px;
+      height: 82px;
+      display: block;
+      overflow: visible;
+    }
+
+    .gpu-dial-track {
+      fill: none;
+      stroke: rgba(148, 163, 184, 0.18);
+      stroke-width: 7;
+      stroke-linecap: round;
+    }
+
+    .gpu-dial-arc {
+      fill: none;
+      stroke-width: 7;
+      stroke-linecap: round;
+      transition: stroke-dashoffset 0.45s ease, stroke 0.3s ease, stroke-opacity 0.25s ease;
+    }
+
+    .gpu-dial-value {
+      font-family: var(--font-mono);
+      font-size: 16px;
+      font-weight: 700;
+      fill: var(--text-primary);
+      text-anchor: middle;
+      dominant-baseline: central;
+    }
+
+    .gpu-dial.muted .gpu-dial-value {
+      font-size: 13px;
+      fill: var(--text-muted);
+    }
+
+    .gpu-dial-label {
+      font-family: var(--font-sans);
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      fill: var(--text-secondary);
+      text-anchor: middle;
     }
 
     /* Models filter bar */
@@ -925,7 +1000,7 @@
       <div class="section-header">
         <h2 class="section-title">Models &amp; Engines</h2>
         <div class="filter-bar">
-          <input id="search-input" class="search-input" type="search" placeholder="Filter by name, id, apiType, port..." />
+          <input id="search-input" class="search-input" type="search" placeholder="Filter by name, id, apiType, context, port..." />
           <div class="filter-pills" role="tablist" aria-label="Filter models by status">
             <button class="filter-pill active" data-filter="all" type="button">All</button>
             <button class="filter-pill" data-filter="starting" type="button">Starting</button>
@@ -1063,6 +1138,78 @@
         return `${rem}s`;
       }
 
+      function formatContextLength(tokens) {
+        if (typeof tokens !== "number" || !Number.isFinite(tokens) || tokens <= 0) return null;
+        if (tokens >= 1_000_000) {
+          if (tokens % 1_048_576 === 0) return `${tokens / 1_048_576}M ctx`;
+          if (tokens % 1_000_000 === 0) return `${tokens / 1_000_000}M ctx`;
+          return `${(tokens / 1_000_000).toFixed(1).replace(/\.0$/, "")}M ctx`;
+        }
+        if (tokens >= 1024) {
+          if (tokens % 1024 === 0) return `${tokens / 1024}K ctx`;
+          if (tokens % 1000 === 0) return `${tokens / 1000}K ctx`;
+          return `${(tokens / 1000).toFixed(1).replace(/\.0$/, "")}K ctx`;
+        }
+        return `${tokens} ctx`;
+      }
+
+      function computeDialColor(pct) {
+        if (pct >= 95) return "#F43F5E";
+        if (pct >= 85) return "#F59E0B";
+        return "#22D3EE";
+      }
+
+      function tempDialColor(celsius) {
+        if (celsius >= 80) return "#F43F5E";
+        if (celsius >= 65) return "#F59E0B";
+        return "#22D3EE";
+      }
+
+      function renderGaugeDial({ value, max, readout, label, color, ariaLabel }) {
+        const cx = 48;
+        const cy = 46;
+        const r = 34;
+        const circumference = 2 * Math.PI * r;
+        const arcLength = circumference * (240 / 360);
+        const hasValue = typeof value === "number" && Number.isFinite(value);
+        const ratio = hasValue ? Math.max(0, Math.min(1, value / max)) : 0;
+        const dashOffset = arcLength * (1 - ratio);
+        const arcOpacity = hasValue && ratio > 0 ? 1 : 0;
+        const strokeColor = hasValue ? color : "#475569";
+        const displayReadout = hasValue ? readout : "N/A";
+        const mutedClass = hasValue ? "" : " muted";
+        const titleText = hasValue ? `${label}: ${displayReadout}` : `${label}: unavailable`;
+
+        return `
+          <div class="gpu-dial${mutedClass}" title="${escapeHtml(titleText)}" role="img" aria-label="${escapeHtml(ariaLabel)}">
+            <svg class="gpu-dial-svg" viewBox="0 0 96 82" aria-hidden="true">
+              <circle
+                class="gpu-dial-track"
+                cx="${cx}"
+                cy="${cy}"
+                r="${r}"
+                stroke-dasharray="${arcLength.toFixed(2)} ${circumference.toFixed(2)}"
+                stroke-dashoffset="0"
+                transform="rotate(150 ${cx} ${cy})"
+              />
+              <circle
+                class="gpu-dial-arc"
+                cx="${cx}"
+                cy="${cy}"
+                r="${r}"
+                stroke="${strokeColor}"
+                stroke-opacity="${arcOpacity}"
+                stroke-dasharray="${arcLength.toFixed(2)} ${circumference.toFixed(2)}"
+                stroke-dashoffset="${dashOffset.toFixed(2)}"
+                transform="rotate(150 ${cx} ${cy})"
+              />
+              <text class="gpu-dial-value" x="${cx}" y="${cy - 1}">${escapeHtml(displayReadout)}</text>
+              <text class="gpu-dial-label" x="${cx}" y="75">${escapeHtml(label)}</text>
+            </svg>
+          </div>
+        `;
+      }
+
       function vendorLabel(vendor) {
         switch (vendor) {
           case "nvidia": return "NVIDIA";
@@ -1131,14 +1278,25 @@
             }
 
             const barLabel = gpu.unifiedMemory ? "Unified Memory Pool" : "VRAM Usage";
-            const metrics = [];
-            if (typeof gpu.gpuUtilizationPercent === "number") {
-              metrics.push(`<span class="tag tag-cyan">Compute ${gpu.gpuUtilizationPercent.toFixed(0)}%</span>`);
-            }
-            if (typeof gpu.temperatureCelsius === "number") {
-              const tempClass = gpu.temperatureCelsius >= 80 ? "tag-amber" : "";
-              metrics.push(`<span class="tag ${tempClass}">${gpu.temperatureCelsius.toFixed(0)} &deg;C</span>`);
-            }
+            const computeVal = typeof gpu.gpuUtilizationPercent === "number" ? gpu.gpuUtilizationPercent : null;
+            const tempVal = typeof gpu.temperatureCelsius === "number" ? gpu.temperatureCelsius : null;
+
+            const computeDial = renderGaugeDial({
+              value: computeVal,
+              max: 100,
+              readout: computeVal !== null ? `${Math.round(Math.max(0, Math.min(100, computeVal)))}%` : "N/A",
+              label: "Compute",
+              color: computeVal !== null ? computeDialColor(computeVal) : "#475569",
+              ariaLabel: computeVal !== null ? `GPU Compute ${Math.round(computeVal)}%` : "GPU Compute unavailable",
+            });
+            const tempDial = renderGaugeDial({
+              value: tempVal,
+              max: 100,
+              readout: tempVal !== null ? `${Math.round(tempVal)}\u00b0C` : "N/A",
+              label: "Temp",
+              color: tempVal !== null ? tempDialColor(tempVal) : "#475569",
+              ariaLabel: tempVal !== null ? `GPU Temperature ${Math.round(tempVal)} degrees Celsius` : "GPU Temperature unavailable",
+            });
 
             cards.push(`
               <article class="card">
@@ -1163,7 +1321,10 @@
                   </div>
                 </div>
 
-                ${metrics.length > 0 ? `<div class="metrics-row">${metrics.join("")}</div>` : ""}
+                <div class="gpu-dials">
+                  ${computeDial}
+                  ${tempDial}
+                </div>
               </article>
             `);
           }
@@ -1244,6 +1405,8 @@
             m.config?.description,
             m.config?.apiType,
             m.config?.port ? String(m.config.port) : "",
+            m.config?.contextLength ? String(m.config.contextLength) : "",
+            formatContextLength(m.config?.contextLength) || "",
           ].join(" ").toLowerCase();
           return haystack.includes(query);
         });
@@ -1279,6 +1442,11 @@
           }
           if (cfg.port) {
             metaTags.push(`<span class="tag">:${escapeHtml(cfg.port)}</span>`);
+          }
+          if (typeof cfg.contextLength === "number" && cfg.contextLength > 0) {
+            const ctxLabel = formatContextLength(cfg.contextLength);
+            const ctxTitle = `Context length: ${cfg.contextLength.toLocaleString()} tokens`;
+            metaTags.push(`<span class="tag tag-violet" title="${escapeHtml(ctxTitle)}">${escapeHtml(ctxLabel)}</span>`);
           }
           if ((isRunning || isStarting) && m.process) {
             metaTags.push(`<span class="tag">PID ${escapeHtml(m.process.pid)}</span>`);
