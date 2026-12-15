@@ -1,0 +1,10 @@
+disallowed-methods = [
+    { path = "std::time::SystemTime::now", reason = "take wall time from an injected Clock trait" },
+    { path = "std::time::Instant::now", reason = "take monotonic time from an injected Clock trait" },
+    { path = "std::thread::sleep", reason = "waiting belongs in an edge crate" },
+    { path = "std::env::var", reason = "read environment variables in the composition root via Settings::from_vars" },
+    { path = "std::env::vars", reason = "read environment variables in the composition root via Settings::from_vars" },
+    { path = "std::fs::read", reason = "file IO belongs in an edge crate behind a trait" },
+    { path = "std::fs::write", reason = "file IO belongs in an edge crate behind a trait" },
+    { path = "std::fs::File::open", reason = "file IO belongs in an edge crate behind a trait" },
+]

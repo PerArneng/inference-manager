@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/PerArneng/inference-manager/blob/main/inference.schema.json",
+  "title": "Inference Configuration",
+  "description": "Schema for inference.yaml files managed by inference-manager.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "name",
+    "description",
+    "port",
+    "apiType",
+    "start"
+  ],
+  "properties": {
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Human-readable model or inference engine name."
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Short description of the model and configuration."
+    },
+    "url": {
+      "type": "string",
+      "format": "uri",
+      "minLength": 1,
+      "description": "Optional link to documentation, engine repository, or notes."
+    },
+    "huggingfaceUrl": {
+      "type": "string",
+      "format": "uri",
+      "minLength": 1,
+      "description": "Optional link to the model repository on Hugging Face."
+    },
+    "port": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535,
+      "default": 7331,
+      "description": "TCP port the inference server listens on (standardized default: 7331)."
+    },
+    "apiType": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Free-text API protocol identifier (e.g. OpenAI, Ollama, Anthropic)."
+    },
+    "start": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "command"
+      ],
+      "description": "Command specification used to launch the inference engine.",
+      "properties": {
+        "command": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Executable or script used to launch the inference engine."
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Optional command-line arguments."
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "Optional environment variables to pass to the inference process."
+        },
+        "cwd": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional working directory (defaults to the model's subdirectory)."
+        }
+      }
+    }
+  }
+}

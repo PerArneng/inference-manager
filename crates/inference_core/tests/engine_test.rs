@@ -1,0 +1,243 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::sync::Arc;
+
+use inference_core::testing::{
+    FakeProcessRunner, FakeSystemMonitor, ManualClock, MemoryModelCatalog,
+};
+use inference_core::{Engine, EngineEdges};
+use inference_types::{DomainError, GpuInfo, GpuVendor, MemoryInfo, ModelStatus};
+
+const MODEL_A_YAML: &str = r#"
+name: model-a
+description: Primary model on standardized port
+url: https://example.com/engine-a
+huggingfaceUrl: https://huggingface.co/example/model-a
+port: 7331
+apiType: OpenAI
+start:
+  command: ./run-a.sh
+  args:
+    - --port
+    - "7331"
+"#;
+
+const MODEL_B_SAME_PORT_YAML: &str = r#"
+name: model-b
+description: Second model sharing port 7331
+port: 7331
+apiType: OpenAI
+start:
+  command: ./run-b.sh
+"#;
+
+const MODEL_C_OTHER_PORT_YAML: &str = r#"
+name: model-c
+description: Secondary model on port 7332
+port: 7332
+apiType: Ollama
+start:
+  command: ./run-c.sh
+"#;
+
+const INVALID_MODEL_YAML: &str = r#"
+name: broken-model
+port: 0
+"#;
+
+fn make_engine() -> (Engine, Arc<ManualClock>, Arc<FakeProcessRunner>) {
+    let clock = Arc::new(ManualClock::new(1_700_000_000));
+    let catalog = Arc::new(
+        MemoryModelCatalog::default()
+            .with_yaml("model-a", MODEL_A_YAML)
+            .with_yaml("model-b", MODEL_B_SAME_PORT_YAML)
+            .with_yaml("model-c", MODEL_C_OTHER_PORT_YAML)
+            .with_yaml("broken", INVALID_MODEL_YAML),
+    );
+    let process_runner = Arc::new(FakeProcessRunner::new());
+    let gpus = vec![GpuInfo {
+        index: 0,
+        vendor: GpuVendor::Nvidia,
+        name: "RTX PRO 4500 Blackwell".to_string(),
+        memory_used_bytes: Some(8 * 1024 * 1024 * 1024),
+        memory_total_bytes: Some(32 * 1024 * 1024 * 1024),
+        memory_utilization_percent: Some(25.0),
+        gpu_utilization_percent: Some(12.0),
+        temperature_celsius: Some(46.0),
+        unified_memory: false,
+    }];
+    let memory = MemoryInfo {
+        total_bytes: 128 * 1024 * 1024 * 1024,
+        used_bytes: 32 * 1024 * 1024 * 1024,
+        available_bytes: 96 * 1024 * 1024 * 1024,
+        buffers_bytes: 2 * 1024 * 1024 * 1024,
+        cached_bytes: 16 * 1024 * 1024 * 1024,
+        swap_total_bytes: 0,
+        swap_used_bytes: 0,
+    };
+    let system_monitor = Arc::new(FakeSystemMonitor::new(gpus, memory));
+
+    let engine = Engine::new(EngineEdges {
+        clock: clock.clone(),
+        catalog,
+        process_runner: process_runner.clone(),
+        system_monitor,
+    });
+
+    (engine, clock, process_runner)
+}
+
+#[test]
+fn lists_and_validates_all_models() {
+    let (engine, _, _) = make_engine();
+
+    let models = engine.list_models().expect("list models");
+    assert_eq!(models.len(), 4);
+
+    let broken = engine.get_model("broken").expect("get broken model");
+    assert!(!broken.valid);
+    assert_eq!(broken.status, ModelStatus::Invalid);
+    assert!(!broken.issues.is_empty());
+
+    let report = engine.validate_all().expect("validate all");
+    assert_eq!(report.total, 4);
+    assert_eq!(report.valid, 3);
+    assert_eq!(report.invalid, 1);
+    assert!(!report.is_all_valid());
+}
+
+#[test]
+fn start_advance_uptime_and_stop_lifecycle() {
+    let (engine, clock, runner) = make_engine();
+
+    let proc = engine.start_model("model-a").expect("start model-a");
+    assert_eq!(proc.id, "model-a");
+    assert_eq!(proc.port, 7331);
+    assert_eq!(proc.started_at_unix_secs, 1_700_000_000);
+
+    clock.advance(42);
+
+    let model = engine.get_model("model-a").expect("get running model-a");
+    assert_eq!(model.status, ModelStatus::Running);
+    assert_eq!(model.uptime_secs, Some(42));
+    assert_eq!(model.process.as_ref().map(|p| p.pid), Some(proc.pid));
+
+    let loaded = engine.loaded_models().expect("loaded models");
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].id, "model-a");
+
+    engine.stop_model("model-a").expect("stop model-a");
+    assert!(engine
+        .loaded_models()
+        .expect("loaded after stop")
+        .is_empty());
+    assert_eq!(runner.started_history(), vec!["model-a"]);
+    assert_eq!(runner.stopped_history(), vec!["model-a"]);
+}
+
+#[test]
+fn rejects_port_conflict_and_allows_distinct_port() {
+    let (engine, _, _) = make_engine();
+
+    engine.start_model("model-a").expect("start model-a");
+
+    let conflict = engine
+        .start_model("model-b")
+        .expect_err("port 7331 conflict should fail");
+    assert_eq!(
+        conflict,
+        DomainError::PortConflict {
+            port: 7331,
+            existing_model_id: "model-a".to_string(),
+        }
+    );
+
+    let proc_c = engine
+        .start_model("model-c")
+        .expect("model-c on 7332 should succeed");
+    assert_eq!(proc_c.port, 7332);
+
+    engine.shutdown().expect("shutdown all");
+    assert!(engine.loaded_models().expect("none running").is_empty());
+}
+
+#[test]
+fn rejects_starting_missing_invalid_or_already_running_model() {
+    let (engine, _, _) = make_engine();
+
+    let missing = engine.start_model("does-not-exist").expect_err("missing");
+    assert_eq!(
+        missing,
+        DomainError::ModelNotFound {
+            id: "does-not-exist".to_string()
+        }
+    );
+
+    let invalid = engine.start_model("broken").expect_err("invalid config");
+    assert!(matches!(invalid, DomainError::InvalidModelConfig { .. }));
+
+    let proc = engine.start_model("model-a").expect("start model-a");
+    let duplicate = engine.start_model("model-a").expect_err("already running");
+    assert_eq!(
+        duplicate,
+        DomainError::AlreadyRunning {
+            id: "model-a".to_string(),
+            pid: proc.pid,
+        }
+    );
+}
+
+#[test]
+fn rejects_stopping_non_running_model() {
+    let (engine, _, _) = make_engine();
+
+    let err = engine.stop_model("model-a").expect_err("not running");
+    assert_eq!(
+        err,
+        DomainError::NotRunning {
+            id: "model-a".to_string()
+        }
+    );
+}
+
+#[test]
+fn returns_telemetry_and_combined_status_with_injected_clock() {
+    let (engine, clock, _) = make_engine();
+
+    engine.start_model("model-a").expect("start model-a");
+    clock.advance(15);
+
+    let telemetry = engine.telemetry().expect("telemetry");
+    assert_eq!(telemetry.collected_at_unix_secs, 1_700_000_015);
+    assert_eq!(telemetry.gpus.len(), 1);
+    assert_eq!(telemetry.memory.buffers_bytes, 2 * 1024 * 1024 * 1024);
+
+    let status = engine.status().expect("status");
+    assert_eq!(status.total_models, 4);
+    assert_eq!(status.valid_models, 3);
+    assert_eq!(status.invalid_models, 1);
+    assert_eq!(status.running_models, 1);
+    assert_eq!(status.loaded_models.len(), 1);
+    assert_eq!(status.telemetry.collected_at_unix_secs, 1_700_000_015);
+}
+
+#[test]
+fn propagates_edge_errors_cleanly() {
+    let clock = Arc::new(ManualClock::new(100));
+    let engine = Engine::new(EngineEdges {
+        clock,
+        catalog: Arc::new(MemoryModelCatalog::failing("disk offline")),
+        process_runner: Arc::new(FakeProcessRunner::new()),
+        system_monitor: Arc::new(FakeSystemMonitor::failing("gpu driver unavailable")),
+    });
+
+    assert_eq!(
+        engine.list_models().expect_err("catalog failure"),
+        DomainError::Catalog("disk offline".to_string())
+    );
+    assert_eq!(
+        engine.telemetry().expect_err("telemetry failure"),
+        DomainError::Telemetry("gpu driver unavailable".to_string())
+    );
+    assert!(engine.schema_json().contains("draft/2020-12/schema"));
+}
