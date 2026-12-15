@@ -4,9 +4,11 @@
 //! or direct OS/filesystem IO.
 
 mod error;
+mod mcp;
 mod routes;
 mod server;
 
 pub use error::{ApiError, ApiErrorBody, WebError};
+pub use mcp::{build_mcp_service, InferenceMcpServer, ModelIdParams};
 pub use routes::{build_router, HealthResponse, StopResponse};
 pub use server::{serve, serve_router};

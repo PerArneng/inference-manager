@@ -12,6 +12,7 @@ use inference_types::{
 use serde::{Deserialize, Serialize};
 
 use crate::error::ApiError;
+use crate::mcp::build_mcp_service;
 
 const INDEX_HTML: &str = include_str!("../assets/index.html");
 const PACKAGE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -32,10 +33,13 @@ pub struct StopResponse {
     pub status: String,
 }
 
-/// Build the Axum [`Router`] exposing the embedded Web UI and `/api/v1/*` REST API.
+/// Build the Axum [`Router`] exposing the embedded Web UI, `/api/v1/*` REST API,
+/// and Streamable HTTP MCP server at `/mcp`.
 ///
 /// The router holds only an `Arc<Engine>` and delegates every operation to the core facade.
 pub fn build_router(engine: Arc<Engine>) -> Router {
+    let mcp_service = build_mcp_service(Arc::clone(&engine));
+
     Router::new()
         .route("/", get(index_handler))
         .route("/api/v1/health", get(health_handler))
@@ -46,6 +50,7 @@ pub fn build_router(engine: Arc<Engine>) -> Router {
         .route("/api/v1/telemetry", get(telemetry_handler))
         .route("/api/v1/validate", get(validate_handler))
         .route("/api/v1/schema", get(schema_handler))
+        .nest_service("/mcp", mcp_service)
         .with_state(engine)
 }
 

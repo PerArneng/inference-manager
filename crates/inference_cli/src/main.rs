@@ -48,7 +48,7 @@ enum Command {
     Validate,
     /// List all discovered inference models and their validation status.
     List,
-    /// Start the HTTP API and dark-mode Web UI server.
+    /// Start the HTTP API, dark-mode Web UI, and Streamable HTTP MCP server.
     Serve,
 }
 

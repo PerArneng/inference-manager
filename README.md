@@ -57,6 +57,32 @@ start:
 - **`1337`** — `inference-manager` Web UI (`/`), REST API (`/api/v1/*`), and Streamable HTTP MCP server (`/mcp`)
 - **`7331`** — Standardized port for managed inference engines (configurable per `inference.yaml`)
 
+## MCP Server Configuration
+
+`inference-manager serve` automatically mounts a Streamable HTTP MCP server at `/mcp` on port `1337`. Connect any Streamable HTTP MCP client (Claude Code, Codex, Cursor, etc.) with:
+
+```json
+{
+  "mcpServers": {
+    "inference-manager": {
+      "type": "http",
+      "url": "http://localhost:1337/mcp"
+    }
+  }
+}
+```
+
+Exposed MCP tools:
+
+| Tool | Parameters | Description |
+|---|---|---|
+| `list_models` | — | List discovered models with `inference.yaml` metadata, validation issues, and running state |
+| `get_status` | — | Combined snapshot of running models, model counts, and live GPU/RAM telemetry |
+| `get_telemetry` | — | Detailed GPU(s) VRAM/utilization/temperature and host memory (including buffers & cache) |
+| `validate_configs` | — | Validate all `inference.yaml` manifests against `inference.schema.json` |
+| `start_model` | `{ "id": "<model-dir>" }` | Start a model by directory id (enforces schema validity and port uniqueness) |
+| `stop_model` | `{ "id": "<model-dir>" }` | Stop a running model cleanly by directory id |
+
 ## Development
 
 Built as a trait-fronted, IO-isolated Rust Cargo workspace (see `AGENTS.md` and `.agents/skills/rust-architecture/SKILL.md`):

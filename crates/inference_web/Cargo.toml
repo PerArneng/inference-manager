@@ -10,6 +10,7 @@ axum.workspace = true
 http.workspace = true
 inference_core.workspace = true
 inference_types.workspace = true
+rmcp.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
