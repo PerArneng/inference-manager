@@ -2,17 +2,18 @@ use std::sync::Arc;
 
 use axum::extract::{Path, State};
 use axum::http::header;
-use axum::response::{Html, IntoResponse};
+use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use inference_core::Engine;
 use inference_types::{
-    ChatRequest, ChatResponse, DomainError, ModelEntry, RunningProcess, SystemStatus,
-    SystemTelemetry, ValidationReport,
+    ChatRequest, ChatResponse, DomainError, ModelEntry, NodeInfo, PeerInfo, RunningProcess,
+    SystemStatus, SystemTelemetry, ValidationReport,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::error::ApiError;
+use crate::icons::icon_svg;
 use crate::mcp::build_mcp_service;
 use crate::ws::ws_handler;
 
@@ -25,6 +26,8 @@ const PACKAGE_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub struct HealthResponse {
     pub status: String,
     pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<NodeInfo>,
 }
 
 /// Response returned by `POST /api/v1/models/{id}/stop`.
@@ -45,6 +48,10 @@ pub fn build_router(engine: Arc<Engine>) -> Router {
     Router::new()
         .route("/", get(index_handler))
         .route("/api/v1/health", get(health_handler))
+        .route("/api/v1/node", get(node_handler))
+        .route("/api/v1/icon", get(node_icon_handler))
+        .route("/api/v1/icons/{name}", get(named_icon_handler))
+        .route("/api/v1/peers", get(peers_handler))
         .route("/api/v1/status", get(status_handler))
         .route("/api/v1/models", get(list_models_handler))
         .route("/api/v1/models/{id}/start", post(start_model_handler))
@@ -73,11 +80,54 @@ async fn index_handler() -> Html<&'static str> {
     Html(INDEX_HTML)
 }
 
-async fn health_handler() -> Json<HealthResponse> {
-    Json(HealthResponse {
+async fn health_handler(
+    State(engine): State<Arc<Engine>>,
+) -> Result<Json<HealthResponse>, ApiError> {
+    let node = run_engine(engine, |e| Ok(e.node_info())).await?;
+    Ok(Json(HealthResponse {
         status: "ok".to_string(),
         version: PACKAGE_VERSION.to_string(),
-    })
+        node: Some(node),
+    }))
+}
+
+async fn node_handler(State(engine): State<Arc<Engine>>) -> Result<Json<NodeInfo>, ApiError> {
+    let node = run_engine(engine, |e| Ok(e.node_info())).await?;
+    Ok(Json(node))
+}
+
+async fn node_icon_handler(State(engine): State<Arc<Engine>>) -> Result<Response, ApiError> {
+    let node = run_engine(engine, |e| Ok(e.node_info())).await?;
+    let svg = icon_svg(&node.icon)
+        .or_else(|| icon_svg("server"))
+        .ok_or_else(|| ApiError::internal("built-in fallback icon missing"))?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "image/svg+xml"),
+            (header::CACHE_CONTROL, "public, max-age=300"),
+        ],
+        svg,
+    )
+        .into_response())
+}
+
+async fn named_icon_handler(Path(name): Path<String>) -> Result<Response, ApiError> {
+    let Some(svg) = icon_svg(&name) else {
+        return Err(ApiError::not_found(format!("unknown icon `{name}`")));
+    };
+    Ok((
+        [
+            (header::CONTENT_TYPE, "image/svg+xml"),
+            (header::CACHE_CONTROL, "public, max-age=300"),
+        ],
+        svg,
+    )
+        .into_response())
+}
+
+async fn peers_handler(State(engine): State<Arc<Engine>>) -> Result<Json<Vec<PeerInfo>>, ApiError> {
+    let peers = run_engine(engine, |e| Ok(e.list_peers())).await?;
+    Ok(Json(peers))
 }
 
 async fn status_handler(State(engine): State<Arc<Engine>>) -> Result<Json<SystemStatus>, ApiError> {

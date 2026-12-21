@@ -105,8 +105,8 @@ fn cli_list_human_outputs_context_and_parallel() {
     assert!(output.status.success(), "expected exit 0, got {output:?}");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("ctx=32768\tparallel=4"),
-        "expected ctx and parallel in stdout, got: {stdout}"
+        stdout.contains("ctx=32768\tparallel=4\tsize="),
+        "expected ctx, parallel, and size in stdout, got: {stdout}"
     );
 }
 

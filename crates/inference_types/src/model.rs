@@ -46,6 +46,8 @@ pub struct ModelEntry {
     pub uptime_secs: Option<u64>,
     #[serde(default)]
     pub chat_available: bool,
+    #[serde(default)]
+    pub size_bytes: u64,
 }
 
 impl ModelEntry {
@@ -67,6 +69,7 @@ impl ModelEntry {
             process: None,
             uptime_secs: None,
             chat_available: false,
+            size_bytes: 0,
         }
     }
 
@@ -88,14 +91,43 @@ impl ModelEntry {
             process: None,
             uptime_secs: None,
             chat_available: false,
+            size_bytes: 0,
         }
     }
+
+    /// Attach the computed recursive directory size in bytes.
+    pub fn with_size_bytes(mut self, size_bytes: u64) -> Self {
+        self.size_bytes = size_bytes;
+        self
+    }
+}
+
+/// Identity metadata announced by this `inference-manager` host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeInfo {
+    pub name: String,
+    pub icon: String,
+    pub icon_url: String,
+}
+
+/// Reachability and identity metadata for a configured peer `inference-manager`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerInfo {
+    pub url: String,
+    pub name: String,
+    pub icon: String,
+    pub icon_url: String,
+    pub online: bool,
 }
 
 /// Combined status snapshot returned by `Engine::status`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SystemStatus {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<NodeInfo>,
     pub total_models: usize,
     pub valid_models: usize,
     pub invalid_models: usize,

@@ -3,11 +3,13 @@
 use std::sync::Arc;
 
 use inference_core::testing::{
-    FakeOpenAiChatClient, FakePortProbe, FakeProcessRunner, FakeSystemMonitor, ManualClock,
-    MemoryModelCatalog,
+    FakeOpenAiChatClient, FakePeerClient, FakePortProbe, FakeProcessRunner, FakeStorageMonitor,
+    FakeSystemMonitor, ManualClock, MemoryModelCatalog,
 };
 use inference_core::{Engine, EngineEdges};
-use inference_types::{ChatMessage, DomainError, GpuInfo, GpuVendor, MemoryInfo, ModelStatus};
+use inference_types::{
+    ChatMessage, DiskUsage, DomainError, GpuInfo, GpuVendor, MemoryInfo, ModelStatus, NodeInfo,
+};
 
 const MODEL_A_YAML: &str = r#"
 name: model-a
@@ -90,8 +92,13 @@ fn make_engine() -> (Engine, Arc<ManualClock>, Arc<FakeProcessRunner>) {
         catalog,
         process_runner: process_runner.clone(),
         system_monitor,
+        storage_monitor: Arc::new(FakeStorageMonitor::default()),
+        peer_client: Arc::new(FakePeerClient::new()),
         port_probe,
         chat_client: Arc::new(FakeOpenAiChatClient::new()),
+        node_name: "test-node".to_string(),
+        node_icon: "auto".to_string(),
+        peers: Vec::new(),
     });
 
     (engine, clock, process_runner)
@@ -249,8 +256,13 @@ fn transitions_from_stopped_to_starting_to_running_as_port_becomes_ready() {
         catalog,
         process_runner,
         system_monitor,
+        storage_monitor: Arc::new(FakeStorageMonitor::default()),
+        peer_client: Arc::new(FakePeerClient::new()),
         port_probe: port_probe.clone(),
         chat_client: Arc::new(FakeOpenAiChatClient::new()),
+        node_name: "test-node".to_string(),
+        node_icon: "auto".to_string(),
+        peers: Vec::new(),
     });
 
     // Initially stopped.
@@ -318,8 +330,13 @@ fn propagates_edge_errors_cleanly() {
         catalog: Arc::new(MemoryModelCatalog::failing("disk offline")),
         process_runner: Arc::new(FakeProcessRunner::new()),
         system_monitor: Arc::new(FakeSystemMonitor::failing("gpu driver unavailable")),
+        storage_monitor: Arc::new(FakeStorageMonitor::default()),
+        peer_client: Arc::new(FakePeerClient::new()),
         port_probe: Arc::new(FakePortProbe::new()),
         chat_client: Arc::new(FakeOpenAiChatClient::new()),
+        node_name: "test-node".to_string(),
+        node_icon: "auto".to_string(),
+        peers: Vec::new(),
     });
 
     assert_eq!(
@@ -349,8 +366,13 @@ fn populates_chat_available_only_for_running_reachable_openai_models() {
         catalog,
         process_runner: Arc::new(FakeProcessRunner::new()),
         system_monitor: Arc::new(FakeSystemMonitor::default()),
+        storage_monitor: Arc::new(FakeStorageMonitor::default()),
+        peer_client: Arc::new(FakePeerClient::new()),
         port_probe: port_probe.clone(),
         chat_client: chat_client.clone(),
+        node_name: "test-node".to_string(),
+        node_icon: "auto".to_string(),
+        peers: Vec::new(),
     });
 
     // Stopped OpenAI model -> chat_available is false.
@@ -404,8 +426,13 @@ fn chat_model_happy_path_fallback_and_validation_errors() {
         catalog,
         process_runner: Arc::new(FakeProcessRunner::new()),
         system_monitor: Arc::new(FakeSystemMonitor::default()),
+        storage_monitor: Arc::new(FakeStorageMonitor::default()),
+        peer_client: Arc::new(FakePeerClient::new()),
         port_probe: port_probe.clone(),
         chat_client: chat_client.clone(),
+        node_name: "test-node".to_string(),
+        node_icon: "auto".to_string(),
+        peers: Vec::new(),
     });
 
     let msg = vec![ChatMessage {
@@ -487,4 +514,136 @@ fn chat_model_happy_path_fallback_and_validation_errors() {
     chat_client.fail_chat_with("upstream 500");
     let chat_err = engine.chat_model("model-a", &msg).expect_err("chat error");
     assert_eq!(chat_err, DomainError::Chat("upstream 500".to_string()));
+}
+
+#[test]
+fn enriches_telemetry_with_storage_breakdown_and_node_identity() {
+    let clock = Arc::new(ManualClock::new(1_700_000_000));
+    let gib = 1024u64 * 1024 * 1024;
+    let catalog = Arc::new(
+        MemoryModelCatalog::default()
+            .with_yaml_sized("model-a", MODEL_A_YAML, 25 * gib)
+            .with_yaml_sized("model-c", MODEL_C_OTHER_PORT_YAML, 15 * gib),
+    );
+    let storage_monitor = Arc::new(FakeStorageMonitor::new(DiskUsage {
+        path: "/srv/inference".to_string(),
+        total_bytes: 1000 * gib,
+        used_bytes: 300 * gib,
+        available_bytes: 700 * gib,
+    }));
+    let system_monitor = Arc::new(FakeSystemMonitor::new(
+        vec![GpuInfo {
+            index: 0,
+            vendor: GpuVendor::Amd,
+            name: "AMD Radeon AI".to_string(),
+            memory_used_bytes: None,
+            memory_total_bytes: None,
+            memory_utilization_percent: None,
+            gpu_utilization_percent: None,
+            temperature_celsius: None,
+            unified_memory: false,
+        }],
+        MemoryInfo::default(),
+    ));
+
+    let engine = Engine::new(EngineEdges {
+        clock,
+        catalog,
+        process_runner: Arc::new(FakeProcessRunner::new()),
+        system_monitor,
+        storage_monitor,
+        peer_client: Arc::new(FakePeerClient::new()),
+        port_probe: Arc::new(FakePortProbe::new()),
+        chat_client: Arc::new(FakeOpenAiChatClient::new()),
+        node_name: "worker-01".to_string(),
+        node_icon: "auto".to_string(),
+        peers: Vec::new(),
+    });
+
+    let telemetry = engine.telemetry().expect("telemetry");
+    let storage = telemetry.storage.expect("storage info present");
+    assert_eq!(storage.path, "/srv/inference");
+    assert_eq!(storage.total_bytes, 1000 * gib);
+    assert_eq!(storage.used_bytes, 300 * gib);
+    assert_eq!(storage.models_bytes, 40 * gib);
+    assert_eq!(storage.other_used_bytes, 260 * gib);
+    assert_eq!(storage.available_bytes, 700 * gib);
+
+    // Node identity resolves via GPU vendor fallback when name has no keyword.
+    let node = engine.node_info();
+    assert_eq!(node.name, "worker-01");
+    assert_eq!(node.icon, "amd");
+    assert_eq!(node.icon_url, "/api/v1/icon");
+
+    let status = engine.status().expect("status");
+    assert_eq!(status.node, Some(node));
+    assert!(status.telemetry.storage.is_some());
+}
+
+#[test]
+fn lists_peers_with_online_identity_and_offline_fallback() {
+    let peer_client = Arc::new(
+        FakePeerClient::new()
+            .with_peer(
+                "http://gpu-host-a.local:1337",
+                NodeInfo {
+                    name: "Mac Studio".to_string(),
+                    icon: "apple".to_string(),
+                    icon_url: "/api/v1/icon".to_string(),
+                },
+            )
+            .with_peer(
+                "http://gpu-host-b.local:1337",
+                NodeInfo {
+                    name: "DGX Spark".to_string(),
+                    icon: "nvidia".to_string(),
+                    icon_url: "http://gpu-host-b.local:1337/api/v1/icons/nvidia".to_string(),
+                },
+            ),
+    );
+
+    let engine = Engine::new(EngineEdges {
+        clock: Arc::new(ManualClock::new(1_700_000_000)),
+        catalog: Arc::new(MemoryModelCatalog::default()),
+        process_runner: Arc::new(FakeProcessRunner::new()),
+        system_monitor: Arc::new(FakeSystemMonitor::default()),
+        storage_monitor: Arc::new(FakeStorageMonitor::default()),
+        peer_client,
+        port_probe: Arc::new(FakePortProbe::new()),
+        chat_client: Arc::new(FakeOpenAiChatClient::new()),
+        node_name: "local-host".to_string(),
+        node_icon: "acer".to_string(),
+        peers: vec![
+            "http://gpu-host-a.local:1337".to_string(),
+            "http://offline-host.local:1337".to_string(),
+            "http://gpu-host-b.local:1337".to_string(),
+        ],
+    });
+
+    let peers = engine.list_peers();
+    assert_eq!(peers.len(), 3);
+
+    assert_eq!(peers[0].url, "http://gpu-host-a.local:1337");
+    assert_eq!(peers[0].name, "Mac Studio");
+    assert_eq!(peers[0].icon, "apple");
+    assert_eq!(
+        peers[0].icon_url,
+        "http://gpu-host-a.local:1337/api/v1/icon"
+    );
+    assert!(peers[0].online);
+
+    assert_eq!(peers[1].url, "http://offline-host.local:1337");
+    assert_eq!(peers[1].name, "offline-host.local:1337");
+    assert_eq!(peers[1].icon, "server");
+    assert_eq!(peers[1].icon_url, "/api/v1/icons/server");
+    assert!(!peers[1].online);
+
+    assert_eq!(peers[2].url, "http://gpu-host-b.local:1337");
+    assert_eq!(peers[2].name, "DGX Spark");
+    assert_eq!(peers[2].icon, "nvidia");
+    assert_eq!(
+        peers[2].icon_url,
+        "http://gpu-host-b.local:1337/api/v1/icons/nvidia"
+    );
+    assert!(peers[2].online);
 }

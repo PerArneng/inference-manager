@@ -17,6 +17,12 @@ pub const DEFAULT_INFERENCE_DIR: &str = "~/inference";
 /// Default grace period (in seconds) before escalating `SIGTERM` to `SIGKILL`.
 pub const DEFAULT_STOP_TIMEOUT_SECS: u64 = 10;
 
+/// Default node display name when none is configured.
+pub const DEFAULT_NODE_NAME: &str = "inference-manager";
+
+/// Default node icon mode (`"auto"` resolves from node name and detected GPUs).
+pub const DEFAULT_NODE_ICON: &str = "auto";
+
 /// Command specification used to launch a managed inference engine.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -47,10 +47,24 @@ impl InferenceMcpServer {
     }
 
     #[tool(
-        description = "Get live GPU(s) telemetry (vendor, name, VRAM used/total, unified memory flag, utilization, temperature) and host system memory (total, used, buffers, cache, available, swap)."
+        description = "Get live GPU(s) telemetry (vendor, name, VRAM used/total, unified memory flag, utilization, temperature), host system memory (total, used, buffers, cache, available, swap), and model storage breakdown."
     )]
     async fn get_telemetry(&self) -> Result<CallToolResult, McpError> {
         run_engine_json(Arc::clone(&self.engine), |e| e.telemetry()).await
+    }
+
+    #[tool(
+        description = "Get this inference-manager node's identity (configured name, resolved hardware/brand icon, and icon URL)."
+    )]
+    async fn get_node(&self) -> Result<CallToolResult, McpError> {
+        run_engine_json(Arc::clone(&self.engine), |e| Ok(e.node_info())).await
+    }
+
+    #[tool(
+        description = "List all configured peer inference-manager nodes with their announced name, icon URL, and online reachability."
+    )]
+    async fn list_peers(&self) -> Result<CallToolResult, McpError> {
+        run_engine_json(Arc::clone(&self.engine), |e| Ok(e.list_peers())).await
     }
 
     #[tool(

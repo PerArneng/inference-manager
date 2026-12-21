@@ -3,13 +3,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use inference_types::{
-    ChatMessage, ChatResponse, DomainError, GpuInfo, InferenceConfig, MemoryInfo, ModelEntry,
-    RunningProcess, SystemTelemetry,
+    ChatMessage, ChatResponse, DiskUsage, DomainError, GpuInfo, InferenceConfig, MemoryInfo,
+    ModelEntry, NodeInfo, RunningProcess, SystemTelemetry,
 };
 
 use crate::{
-    validate_inference_yaml, Clock, ModelCatalog, OpenAiChatClient, PortProbe, ProcessRunner,
-    SystemMonitor,
+    validate_inference_yaml, Clock, ModelCatalog, OpenAiChatClient, PeerClient, PortProbe,
+    ProcessRunner, StorageMonitor, SystemMonitor,
 };
 
 /// Deterministic in-memory [`Clock`] for tests.
@@ -57,12 +57,18 @@ impl MemoryModelCatalog {
 
     /// Add a model entry parsed and validated from raw `inference.yaml`.
     pub fn with_yaml(self, id: &str, raw_yaml: &str) -> Self {
+        self.with_yaml_sized(id, raw_yaml, 0)
+    }
+
+    /// Add a model entry parsed and validated from raw `inference.yaml` with an explicit byte size.
+    pub fn with_yaml_sized(self, id: &str, raw_yaml: &str, size_bytes: u64) -> Self {
         let dir = format!("/virtual/inference/{id}");
         let config_path = format!("{dir}/inference.yaml");
         let entry = match validate_inference_yaml(raw_yaml) {
             Ok(config) => ModelEntry::valid(id, dir, config_path, config),
             Err(issues) => ModelEntry::invalid(id, dir, config_path, issues),
-        };
+        }
+        .with_size_bytes(size_bytes);
         if let Ok(mut guard) = self.entries.lock() {
             guard.push(entry);
             guard.sort_by(|a, b| a.id.cmp(&b.id));
@@ -291,6 +297,7 @@ impl SystemMonitor for FakeSystemMonitor {
             collected_at_unix_secs: now_unix_secs,
             gpus,
             memory,
+            storage: None,
         })
     }
 }
@@ -500,5 +507,79 @@ impl OpenAiChatClient for FakeOpenAiChatClient {
             model: model.to_string(),
             latency_ms: guard.latency_ms,
         })
+    }
+}
+
+/// In-memory [`StorageMonitor`] returning scripted [`DiskUsage`] (or `None` when unavailable).
+#[derive(Debug, Default)]
+pub struct FakeStorageMonitor {
+    usage: Mutex<Option<DiskUsage>>,
+}
+
+impl FakeStorageMonitor {
+    pub fn new(usage: DiskUsage) -> Self {
+        Self {
+            usage: Mutex::new(Some(usage)),
+        }
+    }
+
+    pub fn unavailable() -> Self {
+        Self {
+            usage: Mutex::new(None),
+        }
+    }
+
+    pub fn set_usage(&self, usage: Option<DiskUsage>) {
+        if let Ok(mut guard) = self.usage.lock() {
+            *guard = usage;
+        }
+    }
+}
+
+impl StorageMonitor for FakeStorageMonitor {
+    fn disk_usage(&self) -> Option<DiskUsage> {
+        self.usage.lock().ok().and_then(|guard| guard.clone())
+    }
+}
+
+/// In-memory [`PeerClient`] returning scripted [`NodeInfo`] responses keyed by peer base URL.
+#[derive(Debug, Default)]
+pub struct FakePeerClient {
+    responses: Mutex<BTreeMap<String, NodeInfo>>,
+}
+
+impl FakePeerClient {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_peer(self, base_url: impl Into<String>, node: NodeInfo) -> Self {
+        if let Ok(mut guard) = self.responses.lock() {
+            guard.insert(base_url.into(), node);
+        }
+        self
+    }
+
+    pub fn set_peer(&self, base_url: impl Into<String>, node: Option<NodeInfo>) {
+        if let Ok(mut guard) = self.responses.lock() {
+            let key = base_url.into();
+            match node {
+                Some(info) => {
+                    guard.insert(key, info);
+                }
+                None => {
+                    guard.remove(&key);
+                }
+            }
+        }
+    }
+}
+
+impl PeerClient for FakePeerClient {
+    fn fetch_node(&self, base_url: &str) -> Option<NodeInfo> {
+        self.responses
+            .lock()
+            .ok()
+            .and_then(|guard| guard.get(base_url).cloned())
     }
 }

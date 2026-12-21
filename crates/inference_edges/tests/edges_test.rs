@@ -6,8 +6,8 @@ use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use inference_core::{Clock, ModelCatalog, ProcessRunner};
-use inference_edges::{FsModelCatalog, OsProcessRunner, SystemClock};
+use inference_core::{Clock, ModelCatalog, ProcessRunner, StorageMonitor};
+use inference_edges::{FsModelCatalog, FsStorageMonitor, OsProcessRunner, SystemClock};
 use inference_types::{DomainError, InferenceConfig, ModelEntry, ModelStatus, StartCommand};
 use tempfile::TempDir;
 
@@ -130,6 +130,51 @@ fn fs_catalog_returns_empty_list_when_dir_does_not_exist() {
         .list()
         .expect("missing inference dir should return empty list");
     assert!(entries.is_empty());
+}
+
+#[test]
+fn fs_catalog_sums_recursive_file_sizes_without_following_symlinks() {
+    let temp = TempDir::new().expect("create temp dir");
+    let root = temp.path();
+
+    write_model_yaml(root, "sized-model", VALID_ALPHA_YAML);
+    let model_dir = root.join("sized-model");
+    let nested = model_dir.join("weights");
+    fs::create_dir_all(&nested).expect("create nested dir");
+    fs::write(nested.join("shard-0.bin"), vec![0u8; 4096]).expect("write shard-0");
+    fs::write(nested.join("shard-1.bin"), vec![1u8; 2048]).expect("write shard-1");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        // Self-referential directory symlink must not cause infinite recursion or double counting.
+        symlink(&model_dir, nested.join("loop-link")).expect("create loop symlink");
+    }
+
+    let catalog = FsModelCatalog::new(root);
+    let entries = catalog.list().expect("list catalog");
+    assert_eq!(entries.len(), 1);
+    let expected = VALID_ALPHA_YAML.len() as u64 + 4096 + 2048;
+    assert_eq!(entries[0].size_bytes, expected);
+}
+
+#[cfg(unix)]
+#[test]
+fn fs_storage_monitor_reports_live_disk_usage_and_walks_up_missing_dirs() {
+    let temp = TempDir::new().expect("create temp dir");
+    let monitor = FsStorageMonitor::new(temp.path());
+    let usage = monitor.disk_usage().expect("disk usage for existing dir");
+    assert!(usage.total_bytes > 0);
+    assert!(usage.used_bytes <= usage.total_bytes);
+    assert!(usage.available_bytes <= usage.total_bytes);
+    assert!(!usage.path.is_empty());
+
+    let nested_missing = temp.path().join("not-yet-created").join("inference");
+    let missing_monitor = FsStorageMonitor::new(&nested_missing);
+    let fallback_usage = missing_monitor
+        .disk_usage()
+        .expect("disk usage should walk up to nearest existing parent");
+    assert!(fallback_usage.total_bytes > 0);
 }
 
 #[test]

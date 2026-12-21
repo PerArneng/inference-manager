@@ -43,11 +43,35 @@ pub struct MemoryInfo {
     pub swap_used_bytes: u64,
 }
 
-/// Point-in-time snapshot of GPU and host memory telemetry.
+/// Raw filesystem capacity usage for a directory's hosting volume.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiskUsage {
+    pub path: String,
+    pub total_bytes: u64,
+    pub used_bytes: u64,
+    pub available_bytes: u64,
+}
+
+/// Storage breakdown for the filesystem hosting the configured inference directory.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageInfo {
+    pub path: String,
+    pub total_bytes: u64,
+    pub used_bytes: u64,
+    pub models_bytes: u64,
+    pub other_used_bytes: u64,
+    pub available_bytes: u64,
+}
+
+/// Point-in-time snapshot of GPU, host memory, and model storage telemetry.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SystemTelemetry {
     pub collected_at_unix_secs: u64,
     pub gpus: Vec<GpuInfo>,
     pub memory: MemoryInfo,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage: Option<StorageInfo>,
 }

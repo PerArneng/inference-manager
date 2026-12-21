@@ -6,13 +6,13 @@ use axum::body::Body;
 use http::{header, Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use inference_core::testing::{
-    FakeOpenAiChatClient, FakePortProbe, FakeProcessRunner, FakeSystemMonitor, ManualClock,
-    MemoryModelCatalog,
+    FakeOpenAiChatClient, FakePeerClient, FakePortProbe, FakeProcessRunner, FakeStorageMonitor,
+    FakeSystemMonitor, ManualClock, MemoryModelCatalog,
 };
 use inference_core::{Engine, EngineEdges};
 use inference_types::{
-    ChatResponse, GpuInfo, GpuVendor, MemoryInfo, ModelEntry, ModelStatus, RunningProcess,
-    SystemStatus, SystemTelemetry, ValidationReport,
+    ChatResponse, DiskUsage, GpuInfo, GpuVendor, MemoryInfo, ModelEntry, ModelStatus, NodeInfo,
+    PeerInfo, RunningProcess, SystemStatus, SystemTelemetry, ValidationReport,
 };
 use inference_web::{build_router, HealthResponse, StopResponse};
 use serde_json::{json, Value};
@@ -52,11 +52,12 @@ port: 0
 
 fn make_engine() -> (Arc<Engine>, Arc<ManualClock>, Arc<FakeProcessRunner>) {
     let clock = Arc::new(ManualClock::new(1_700_000_000));
+    let gib = 1024u64 * 1024 * 1024;
     let catalog = Arc::new(
         MemoryModelCatalog::default()
-            .with_yaml("model-a", MODEL_A_YAML)
-            .with_yaml("model-b", MODEL_B_SAME_PORT_YAML)
-            .with_yaml("broken", INVALID_MODEL_YAML),
+            .with_yaml_sized("model-a", MODEL_A_YAML, 20 * gib)
+            .with_yaml_sized("model-b", MODEL_B_SAME_PORT_YAML, 10 * gib)
+            .with_yaml_sized("broken", INVALID_MODEL_YAML, 1024),
     );
     let process_runner = Arc::new(FakeProcessRunner::new());
     let gpus = vec![
@@ -93,14 +94,36 @@ fn make_engine() -> (Arc<Engine>, Arc<ManualClock>, Arc<FakeProcessRunner>) {
         swap_used_bytes: 1024 * 1024 * 1024,
     };
     let system_monitor = Arc::new(FakeSystemMonitor::new(gpus, memory));
+    let storage_monitor = Arc::new(FakeStorageMonitor::new(DiskUsage {
+        path: "/srv/inference".to_string(),
+        total_bytes: 500 * gib,
+        used_bytes: 150 * gib,
+        available_bytes: 350 * gib,
+    }));
+    let peer_client = Arc::new(FakePeerClient::new().with_peer(
+        "http://gpu-host-a.local:1337",
+        NodeInfo {
+            name: "GPU Host A".to_string(),
+            icon: "apple".to_string(),
+            icon_url: "/api/v1/icon".to_string(),
+        },
+    ));
 
     let engine = Arc::new(Engine::new(EngineEdges {
         clock: Arc::clone(&clock) as _,
         catalog,
         process_runner: Arc::clone(&process_runner) as _,
         system_monitor,
+        storage_monitor,
+        peer_client,
         port_probe: Arc::new(FakePortProbe::new()),
         chat_client: Arc::new(FakeOpenAiChatClient::new()),
+        node_name: "gpu-host-main".to_string(),
+        node_icon: "auto".to_string(),
+        peers: vec![
+            "http://gpu-host-a.local:1337".to_string(),
+            "http://gpu-host-b.local:1337".to_string(),
+        ],
     }));
 
     (engine, clock, process_runner)
@@ -171,6 +194,76 @@ async fn health_endpoint_returns_ok_and_version() {
     let health: HealthResponse = serde_json::from_slice(&body).unwrap();
     assert_eq!(health.status, "ok");
     assert!(!health.version.is_empty());
+    let node = health.node.expect("health should include node identity");
+    assert_eq!(node.name, "gpu-host-main");
+    assert_eq!(node.icon, "nvidia");
+    assert_eq!(node.icon_url, "/api/v1/icon");
+}
+
+#[tokio::test]
+async fn node_icon_and_peers_endpoints() {
+    let (engine, _, _) = make_engine();
+    let router = build_router(engine);
+
+    // GET /api/v1/node
+    let (status, _, body) = send_request(&router, Method::GET, "/api/v1/node").await;
+    assert_eq!(status, StatusCode::OK);
+    let node: NodeInfo = serde_json::from_slice(&body).unwrap();
+    assert_eq!(node.name, "gpu-host-main");
+    assert_eq!(node.icon, "nvidia");
+    assert_eq!(node.icon_url, "/api/v1/icon");
+
+    // GET /api/v1/icon
+    let (status, headers, body) = send_request(&router, Method::GET, "/api/v1/icon").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap().to_str().unwrap(),
+        "image/svg+xml"
+    );
+    assert_eq!(
+        headers
+            .get(header::CACHE_CONTROL)
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "public, max-age=300"
+    );
+    let svg = String::from_utf8(body).unwrap();
+    assert!(svg.starts_with("<svg "));
+    assert!(svg.contains("#76B900"));
+
+    // GET /api/v1/icons/{name}
+    let (status, headers, body) = send_request(&router, Method::GET, "/api/v1/icons/apple").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap().to_str().unwrap(),
+        "image/svg+xml"
+    );
+    assert!(String::from_utf8(body).unwrap().starts_with("<svg "));
+
+    // Unknown icon -> 404 JSON
+    let (status, _, body) =
+        send_request(&router, Method::GET, "/api/v1/icons/does-not-exist").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let err: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(err["error"], "not_found");
+
+    // GET /api/v1/peers
+    let (status, _, body) = send_request(&router, Method::GET, "/api/v1/peers").await;
+    assert_eq!(status, StatusCode::OK);
+    let peers: Vec<PeerInfo> = serde_json::from_slice(&body).unwrap();
+    assert_eq!(peers.len(), 2);
+    assert!(peers[0].online);
+    assert_eq!(peers[0].name, "GPU Host A");
+    assert_eq!(peers[0].icon, "apple");
+    assert_eq!(
+        peers[0].icon_url,
+        "http://gpu-host-a.local:1337/api/v1/icon"
+    );
+    assert!(!peers[1].online);
+    assert_eq!(peers[1].name, "gpu-host-b.local:1337");
+    assert_eq!(peers[1].icon, "server");
+    assert_eq!(peers[1].icon_url, "/api/v1/icons/server");
 }
 
 #[tokio::test]
@@ -219,6 +312,10 @@ async fn models_validate_telemetry_and_status_endpoints() {
     let raw_models: Vec<Value> = serde_json::from_slice(&body).unwrap();
     assert_eq!(raw_models[1]["config"]["contextLength"], json!(131072));
     assert_eq!(raw_models[1]["config"]["maxConcurrentRequests"], json!(4));
+    assert_eq!(
+        raw_models[1]["sizeBytes"],
+        json!(20u64 * 1024 * 1024 * 1024)
+    );
     let models: Vec<ModelEntry> = serde_json::from_slice(&body).unwrap();
     assert_eq!(models.len(), 3);
     assert_eq!(models[0].id, "broken");
@@ -255,6 +352,10 @@ async fn models_validate_telemetry_and_status_endpoints() {
     assert!(telemetry.gpus[1].unified_memory);
     assert_eq!(telemetry.memory.buffers_bytes, 4 * 1024 * 1024 * 1024);
     assert_eq!(telemetry.memory.cached_bytes, 12 * 1024 * 1024 * 1024);
+    let storage = telemetry.storage.expect("storage telemetry present");
+    assert_eq!(storage.path, "/srv/inference");
+    assert_eq!(storage.total_bytes, 500 * 1024 * 1024 * 1024);
+    assert_eq!(storage.models_bytes, 30 * 1024 * 1024 * 1024 + 1024);
 
     // GET /api/v1/status
     let (status, _, body) = send_request(&router, Method::GET, "/api/v1/status").await;
@@ -266,6 +367,11 @@ async fn models_validate_telemetry_and_status_endpoints() {
     assert_eq!(snapshot.running_models, 0);
     assert!(snapshot.loaded_models.is_empty());
     assert_eq!(snapshot.telemetry.gpus.len(), 2);
+    assert!(snapshot.telemetry.storage.is_some());
+    assert_eq!(
+        snapshot.node.as_ref().map(|n| n.name.as_str()),
+        Some("gpu-host-main")
+    );
 }
 
 #[tokio::test]
@@ -348,8 +454,13 @@ async fn internal_edge_failures_return_500_json() {
         catalog,
         process_runner,
         system_monitor,
+        storage_monitor: Arc::new(FakeStorageMonitor::default()),
+        peer_client: Arc::new(FakePeerClient::new()),
         port_probe: Arc::new(FakePortProbe::new()),
         chat_client: Arc::new(FakeOpenAiChatClient::new()),
+        node_name: "failing-node".to_string(),
+        node_icon: "server".to_string(),
+        peers: Vec::new(),
     }));
     let router = build_router(engine);
 
@@ -397,8 +508,13 @@ async fn chat_endpoint_and_chat_available_flag() {
         catalog,
         process_runner: Arc::new(FakeProcessRunner::new()),
         system_monitor: Arc::new(FakeSystemMonitor::default()),
+        storage_monitor: Arc::new(FakeStorageMonitor::default()),
+        peer_client: Arc::new(FakePeerClient::new()),
         port_probe: Arc::new(FakePortProbe::new()),
         chat_client: Arc::clone(&chat_client) as _,
+        node_name: "chat-node".to_string(),
+        node_icon: "server".to_string(),
+        peers: Vec::new(),
     }));
     let router = build_router(Arc::clone(&engine));
 

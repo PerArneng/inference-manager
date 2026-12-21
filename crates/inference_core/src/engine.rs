@@ -1,15 +1,17 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use inference_types::{
-    ChatMessage, ChatResponse, DomainError, ModelEntry, ModelStatus, ModelValidationEntry,
-    RunningProcess, SystemStatus, SystemTelemetry, ValidationReport,
+    ChatMessage, ChatResponse, DomainError, GpuInfo, ModelEntry, ModelStatus, ModelValidationEntry,
+    NodeInfo, PeerInfo, RunningProcess, SystemStatus, SystemTelemetry, ValidationReport,
 };
 use tracing::{info, warn};
 
+use crate::peers::{match_explicit_icon, match_name_icon};
 use crate::{
-    is_openai_api_type, schema_json, Clock, ModelCatalog, OpenAiChatClient, PortProbe,
-    ProcessRunner, SystemMonitor,
+    build_storage_info, fallback_peer_name, is_openai_api_type, resolve_node_icon,
+    resolve_peer_icon_url, schema_json, Clock, ModelCatalog, OpenAiChatClient, PeerClient,
+    PortProbe, ProcessRunner, StorageMonitor, SystemMonitor,
 };
 
 /// Injected edge collaborators required to construct an [`Engine`].
@@ -18,19 +20,28 @@ pub struct EngineEdges {
     pub catalog: Arc<dyn ModelCatalog>,
     pub process_runner: Arc<dyn ProcessRunner>,
     pub system_monitor: Arc<dyn SystemMonitor>,
+    pub storage_monitor: Arc<dyn StorageMonitor>,
+    pub peer_client: Arc<dyn PeerClient>,
     pub port_probe: Arc<dyn PortProbe>,
     pub chat_client: Arc<dyn OpenAiChatClient>,
+    pub node_name: String,
+    pub node_icon: String,
+    pub peers: Vec<String>,
 }
 
 /// Single core facade coordinating model catalog discovery, validation,
-/// process lifecycle control, and hardware telemetry.
+/// process lifecycle control, hardware telemetry, and peer fleet metadata.
 pub struct Engine {
     edges: EngineEdges,
+    cached_gpus: Mutex<Option<Vec<GpuInfo>>>,
 }
 
 impl Engine {
     pub fn new(edges: EngineEdges) -> Self {
-        Self { edges }
+        Self {
+            edges,
+            cached_gpus: Mutex::new(None),
+        }
     }
 
     /// Return the embedded Draft 2020-12 `inference.schema.json`.
@@ -233,10 +244,118 @@ impl Engine {
             .collect())
     }
 
-    /// Capture live GPU and host memory telemetry stamped with the injected clock.
+    /// Capture live GPU, host memory, and model storage telemetry stamped with the injected clock.
     pub fn telemetry(&self) -> Result<SystemTelemetry, DomainError> {
+        let models_bytes = self
+            .edges
+            .catalog
+            .list()
+            .map(|entries| sum_models_bytes(&entries))
+            .unwrap_or(0);
+        self.telemetry_with_models_bytes(models_bytes)
+    }
+
+    fn telemetry_with_models_bytes(
+        &self,
+        models_bytes: u64,
+    ) -> Result<SystemTelemetry, DomainError> {
         let now = self.edges.clock.now_unix_secs();
-        self.edges.system_monitor.snapshot(now)
+        let mut telemetry = self.edges.system_monitor.snapshot(now)?;
+
+        if let Ok(mut guard) = self.cached_gpus.lock() {
+            *guard = Some(telemetry.gpus.clone());
+        }
+
+        if let Some(disk) = self.edges.storage_monitor.disk_usage() {
+            telemetry.storage = Some(build_storage_info(disk, models_bytes));
+        }
+
+        Ok(telemetry)
+    }
+
+    /// Return this node's announced identity (`name`, resolved `icon`, and `icon_url`).
+    pub fn node_info(&self) -> NodeInfo {
+        if let Some(explicit) = match_explicit_icon(&self.edges.node_icon) {
+            return NodeInfo {
+                name: self.edges.node_name.clone(),
+                icon: explicit.to_string(),
+                icon_url: "/api/v1/icon".to_string(),
+            };
+        }
+
+        if let Some(from_name) = match_name_icon(&self.edges.node_name) {
+            return NodeInfo {
+                name: self.edges.node_name.clone(),
+                icon: from_name.to_string(),
+                icon_url: "/api/v1/icon".to_string(),
+            };
+        }
+
+        let cached = self.cached_gpus.lock().ok().and_then(|g| g.clone());
+        let gpus = match cached {
+            Some(list) => list,
+            None => {
+                let now = self.edges.clock.now_unix_secs();
+                let fetched = self
+                    .edges
+                    .system_monitor
+                    .snapshot(now)
+                    .map(|t| t.gpus)
+                    .unwrap_or_default();
+                if let Ok(mut guard) = self.cached_gpus.lock() {
+                    *guard = Some(fetched.clone());
+                }
+                fetched
+            }
+        };
+
+        self.node_info_with_gpus(&gpus)
+    }
+
+    fn node_info_with_gpus(&self, gpus: &[GpuInfo]) -> NodeInfo {
+        let icon = resolve_node_icon(&self.edges.node_icon, &self.edges.node_name, gpus);
+        NodeInfo {
+            name: self.edges.node_name.clone(),
+            icon: icon.to_string(),
+            icon_url: "/api/v1/icon".to_string(),
+        }
+    }
+
+    /// Probe all configured peer `inference-manager` nodes in order.
+    pub fn list_peers(&self) -> Vec<PeerInfo> {
+        self.edges
+            .peers
+            .iter()
+            .map(|url| match self.edges.peer_client.fetch_node(url) {
+                Some(node) => {
+                    let name = if node.name.trim().is_empty() {
+                        fallback_peer_name(url)
+                    } else {
+                        node.name
+                    };
+                    let icon = if node.icon.trim().is_empty() {
+                        "server".to_string()
+                    } else {
+                        node.icon
+                    };
+                    let icon_url = resolve_peer_icon_url(url, &node.icon_url);
+                    PeerInfo {
+                        url: url.clone(),
+                        name,
+                        icon,
+                        icon_url,
+                        online: true,
+                    }
+                }
+                None => PeerInfo {
+                    url: url.clone(),
+                    name: fallback_peer_name(url),
+                    icon: "server".to_string(),
+                    icon_url: "/api/v1/icons/server".to_string(),
+                    online: false,
+                },
+            })
+            .collect()
     }
 
     /// Capture a combined status snapshot of catalog counts, loaded models, and telemetry.
@@ -248,7 +367,9 @@ impl Engine {
     /// Capture a consistent `(SystemStatus, Vec<ModelEntry>)` snapshot in a single pass.
     pub fn snapshot(&self) -> Result<(SystemStatus, Vec<ModelEntry>), DomainError> {
         let models = self.list_models()?;
-        let telemetry = self.telemetry()?;
+        let models_bytes = sum_models_bytes(&models);
+        let telemetry = self.telemetry_with_models_bytes(models_bytes)?;
+        let node = self.node_info_with_gpus(&telemetry.gpus);
 
         let total_models = models.len();
         let valid_models = models.iter().filter(|m| m.valid).count();
@@ -268,6 +389,7 @@ impl Engine {
             .collect();
 
         let status = SystemStatus {
+            node: Some(node),
             total_models,
             valid_models,
             invalid_models,
@@ -283,6 +405,12 @@ impl Engine {
     pub fn shutdown(&self) -> Result<(), DomainError> {
         self.edges.process_runner.shutdown()
     }
+}
+
+fn sum_models_bytes(entries: &[ModelEntry]) -> u64 {
+    entries
+        .iter()
+        .fold(0u64, |acc, entry| acc.saturating_add(entry.size_bytes))
 }
 
 fn enrich_model_entry(

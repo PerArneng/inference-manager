@@ -17,6 +17,9 @@ pub enum SettingsError {
         value: String,
         expected: &'static str,
     },
+
+    #[error("invalid manager config file: {message}")]
+    InvalidConfigFile { message: String },
 }
 
 /// Typed domain errors returned across core trait and facade boundaries.

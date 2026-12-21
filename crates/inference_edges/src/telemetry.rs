@@ -43,6 +43,7 @@ impl SystemMonitor for OsSystemMonitor {
             collected_at_unix_secs: now_unix_secs,
             gpus,
             memory,
+            storage: None,
         })
     }
 }

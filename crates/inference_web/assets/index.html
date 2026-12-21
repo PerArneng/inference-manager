@@ -113,6 +113,94 @@
       border-radius: 999px;
     }
 
+    .brand-host {
+      font-size: 0.82rem;
+      font-weight: 600;
+      color: var(--text-secondary);
+      padding-left: 8px;
+      border-left: 1px solid var(--border);
+    }
+
+    /* Fleet bar */
+    .fleet-bar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding: 10px 14px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+    }
+
+    .fleet-label {
+      font-size: 0.72rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.07em;
+      color: var(--text-muted);
+      margin-right: 4px;
+    }
+
+    .fleet-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg-subtle);
+      color: var(--text-primary);
+      font-size: 0.82rem;
+      font-weight: 600;
+      text-decoration: none;
+      transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+    }
+
+    .fleet-pill:hover {
+      text-decoration: none;
+      background: var(--bg-surface-hover);
+      border-color: var(--border-strong);
+      transform: translateY(-1px);
+    }
+
+    .fleet-pill.active {
+      background: var(--accent-dim);
+      border-color: var(--accent-border);
+      box-shadow: 0 0 0 1px rgba(34, 211, 238, 0.15);
+    }
+
+    .fleet-pill.offline {
+      opacity: 0.72;
+    }
+
+    .fleet-icon {
+      width: 18px;
+      height: 18px;
+      flex-shrink: 0;
+      display: block;
+    }
+
+    .fleet-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+
+    .fleet-dot.online { background: var(--green); }
+    .fleet-dot.offline { background: var(--red); }
+
+    .fleet-tag {
+      font-family: var(--font-mono);
+      font-size: 0.68rem;
+      color: var(--accent);
+      background: rgba(15, 23, 42, 0.55);
+      border: 1px solid var(--accent-border);
+      padding: 1px 6px;
+      border-radius: 999px;
+    }
+
     .topbar-controls {
       display: flex;
       align-items: center;
@@ -440,6 +528,15 @@
     .seg-buffers { background: #38BDF8; }
     .seg-cache { background: #A78BFA; }
     .seg-swap { background: #F59E0B; }
+    .seg-models { background: #10B981; }
+    .seg-other { background: #38BDF8; }
+
+    .storage-path {
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      color: var(--text-muted);
+      word-break: break-all;
+    }
 
     .legend {
       display: flex;
@@ -951,6 +1048,7 @@
         </svg>
         <span class="brand-title">inference-manager</span>
         <span id="version-badge" class="brand-version">v-</span>
+        <span id="brand-host" class="brand-host" style="display:none"></span>
       </div>
 
       <div class="topbar-controls">
@@ -966,6 +1064,8 @@
   </header>
 
   <main class="container">
+    <nav id="fleet-bar" class="fleet-bar" aria-label="Inference fleet" style="display:none"></nav>
+
     <section class="summary-grid" aria-label="Overview metrics">
       <div class="summary-card">
         <span class="summary-label">Running</span>
@@ -1060,6 +1160,8 @@
         searchQuery: "",
         models: [],
         status: null,
+        node: null,
+        peers: [],
         busyIds: new Set(),
         chat: {
           open: false,
@@ -1074,6 +1176,8 @@
 
       const el = {
         version: document.getElementById("version-badge"),
+        brandHost: document.getElementById("brand-host"),
+        fleetBar: document.getElementById("fleet-bar"),
         serviceStatus: document.getElementById("service-status"),
         serviceStatusText: document.getElementById("service-status-text"),
         lastUpdated: document.getElementById("last-updated"),
@@ -1242,6 +1346,63 @@
         el.serviceStatusText.textContent = label;
       }
 
+      function renderFleet() {
+        const node = state.node;
+        const peers = Array.isArray(state.peers) ? state.peers : [];
+        if (!node && peers.length === 0) {
+          el.fleetBar.style.display = "none";
+          return;
+        }
+
+        el.fleetBar.style.display = "flex";
+        const items = [`<span class="fleet-label">Fleet</span>`];
+
+        if (node) {
+          const hostName = node.name || "inference-manager";
+          el.brandHost.textContent = hostName;
+          el.brandHost.style.display = "inline";
+          document.title = `${hostName} · inference-manager`;
+
+          const iconSrc = node.iconUrl || "/api/v1/icon";
+          items.push(`
+            <span class="fleet-pill active" aria-current="page" title="Current host (${escapeHtml(node.icon || "server")})">
+              <img class="fleet-icon" src="${escapeHtml(iconSrc)}" width="18" height="18" alt="" onerror="this.onerror=null;this.src='/api/v1/icons/server'" />
+              <span>${escapeHtml(hostName)}</span>
+              <span class="fleet-dot online" title="Online"></span>
+              <span class="fleet-tag">This host</span>
+            </span>
+          `);
+        }
+
+        for (const peer of peers) {
+          const href = safeHttpUrl(peer.url);
+          if (!href) continue;
+          const isOnline = peer.online === true;
+          const statusClass = isOnline ? "online" : "offline";
+          const iconSrc = peer.iconUrl || "/api/v1/icons/server";
+          const title = isOnline
+            ? `${peer.name} (${peer.url}) — online`
+            : `${peer.name} (${peer.url}) — offline`;
+          items.push(`
+            <a class="fleet-pill ${statusClass}" href="${escapeHtml(href)}" title="${escapeHtml(title)}">
+              <img class="fleet-icon" src="${escapeHtml(iconSrc)}" width="18" height="18" alt="" onerror="this.onerror=null;this.src='/api/v1/icons/server'" />
+              <span>${escapeHtml(peer.name || peer.url)}</span>
+              <span class="fleet-dot ${statusClass}" title="${isOnline ? "Online" : "Offline"}"></span>
+            </a>
+          `);
+        }
+
+        el.fleetBar.innerHTML = items.join("");
+      }
+
+      async function refreshPeers() {
+        try {
+          const peers = await fetchJson("/api/v1/peers");
+          state.peers = Array.isArray(peers) ? peers : [];
+          renderFleet();
+        } catch (_) {}
+      }
+
       function renderHardware(telemetry) {
         if (!telemetry) {
           el.hardwareGrid.innerHTML = `<div class="empty-state">Telemetry unavailable.</div>`;
@@ -1397,6 +1558,52 @@
           </article>
         `);
 
+        // Model Storage card
+        if (telemetry.storage && Number(telemetry.storage.totalBytes || 0) > 0) {
+          const st = telemetry.storage;
+          const stTotal = Number(st.totalBytes || 0);
+          const stUsed = Number(st.usedBytes || 0);
+          const stModels = Number(st.modelsBytes || 0);
+          const stOther = Number(st.otherUsedBytes || 0);
+          const stAvail = Number(st.availableBytes || 0);
+
+          const stPctOf = (v) => (stTotal > 0 ? Math.max(0, Math.min(100, (v / stTotal) * 100)) : 0);
+          const stModelsPct = stPctOf(stModels);
+          const stOtherPct = stPctOf(stOther);
+          const stUsedPct = stPctOf(stUsed);
+          const stFreePct = stPctOf(stAvail);
+
+          cards.push(`
+            <article class="card">
+              <div class="card-header">
+                <div>
+                  <div class="card-title">Model Storage</div>
+                  <div class="card-subtitle">${formatBytes(stAvail)} free of ${formatBytes(stTotal)}</div>
+                </div>
+                <span class="tag">${stUsedPct.toFixed(1)}% used</span>
+              </div>
+
+              <div class="bar-block">
+                <div class="bar-header">
+                  <span>Disk Breakdown</span>
+                  <strong>${formatBytes(stUsed)} used / ${formatBytes(stTotal)}</strong>
+                </div>
+                <div class="bar-track" title="Models / Other / Free">
+                  <div class="bar-seg seg-models" style="width: ${stModelsPct.toFixed(2)}%"></div>
+                  <div class="bar-seg seg-other" style="width: ${stOtherPct.toFixed(2)}%"></div>
+                </div>
+                <div class="legend">
+                  <span class="legend-item"><span class="swatch seg-models"></span>Models ${formatBytes(stModels)}</span>
+                  <span class="legend-item"><span class="swatch seg-other"></span>Other ${formatBytes(stOther)}</span>
+                  <span class="legend-item"><span class="swatch" style="background:#334155"></span>Free ${formatBytes(stAvail)} (${stFreePct.toFixed(1)}%)</span>
+                </div>
+              </div>
+
+              ${st.path ? `<div class="storage-path" title="${escapeHtml(st.path)}">${escapeHtml(st.path)}</div>` : ""}
+            </article>
+          `);
+        }
+
         el.hardwareGrid.innerHTML = cards.join("");
       }
 
@@ -1460,6 +1667,9 @@
             const concLabel = `${cfg.maxConcurrentRequests} concurrent`;
             const concTitle = `Max concurrent requests: ${cfg.maxConcurrentRequests}`;
             metaTags.push(`<span class="tag tag-sky" title="${escapeHtml(concTitle)}">${escapeHtml(concLabel)}</span>`);
+          }
+          if (typeof m.sizeBytes === "number" && m.sizeBytes > 0) {
+            metaTags.push(`<span class="tag" title="Disk footprint: ${m.sizeBytes.toLocaleString()} bytes">${escapeHtml(formatBytes(m.sizeBytes))}</span>`);
           }
           if ((isRunning || isStarting) && m.process) {
             metaTags.push(`<span class="tag">PID ${escapeHtml(m.process.pid)}</span>`);
@@ -1555,9 +1765,14 @@
 
         state.status = status;
         state.models = Array.isArray(models) ? models : [];
+        if (status && status.node) {
+          state.node = status.node;
+        }
         if (typeof intervalMs === "number" && intervalMs > 0) {
           state.intervalMs = intervalMs;
         }
+
+        renderFleet();
 
         el.statRunning.textContent = String(status.runningModels ?? 0);
         el.statStarting.textContent = String(status.startingModels ?? 0);
@@ -1720,6 +1935,7 @@
 
       el.refreshNow.addEventListener("click", () => {
         requestRefresh();
+        refreshPeers();
       });
 
       el.searchInput.addEventListener("input", (ev) => {
@@ -1895,6 +2111,8 @@
       });
 
       connectWebSocket();
+      refreshPeers();
+      setInterval(refreshPeers, 30000);
     })();
   </script>
 </body>

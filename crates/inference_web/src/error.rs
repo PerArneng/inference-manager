@@ -56,6 +56,17 @@ impl ApiError {
             },
         }
     }
+
+    pub fn not_found(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::NOT_FOUND,
+            body: ApiErrorBody {
+                error: "not_found",
+                message: message.into(),
+                issues: Vec::new(),
+            },
+        }
+    }
 }
 
 impl From<DomainError> for ApiError {

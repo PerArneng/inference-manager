@@ -23,6 +23,8 @@
   - **System RAM:** Total, used, available, **buffers**, and **cache**.
 - **Built-in HTTP MCP server:** Uses the official [Rust MCP SDK (`rmcp`)](https://github.com/modelcontextprotocol/rust-sdk) over Streamable HTTP (`/mcp` on port `1337`), allowing AI clients and agents to inspect available models, check hardware load, and start/stop inference engines.
 - **Prebuilt release binaries:** Automated GitHub Actions builds for Linux `x86_64`, Linux `aarch64`, and macOS `aarch64`.
+- **Model Storage & Disk Telemetry:** Reports disk usage breakdown for the volume hosting the inference directory (Models vs. Other vs. Free) alongside per-model directory footprints (`sizeBytes`).
+- **Node Identity & Peer Fleet Bar:** Announces each host's display name and embedded brand/hardware SVG icon (`apple`, `nvidia`, `amd`, `acer`, `intel`, `linux`, `server`), with a clickable top fleet bar linking to peer `inference-manager` hosts on your LAN.
 
 ## Installation / Prebuilt Releases
 
@@ -93,6 +95,49 @@ start:
 - **`1337`** — `inference-manager` Web UI (`/`), REST API (`/api/v1/*`), and Streamable HTTP MCP server (`/mcp`)
 - **`7331`** — Standardized port for managed inference engines (configurable per `inference.yaml`)
 
+## Configuration (`manager.yaml`, Environment Variables & CLI Flags)
+
+`inference-manager` automatically loads `<inference_dir>/manager.yaml` if present, or you can point to an explicit file via `--config <path>` / `INFERENCE_MANAGER_CONFIG`. Environment variables and CLI flags override values from `manager.yaml`.
+
+```yaml
+name: gpu-host-a
+icon: auto # apple | nvidia | amd | acer | intel | linux | server | auto
+peers:
+  - http://gpu-host-b.local:1337
+  - http://gpu-host-c.local:1337
+```
+
+| Setting | YAML key | Environment variable | CLI flag | Default |
+|---|---|---|---|---|
+| Inference directory | `inferenceDir` | `INFERENCE_MANAGER_DIR` | `--inference-dir` | `~/inference` |
+| Bind host | `host` | `INFERENCE_MANAGER_HOST` | `--host` | `0.0.0.0` |
+| Bind port | `port` | `INFERENCE_MANAGER_PORT` | `--port` | `1337` |
+| Stop timeout (s) | `stopTimeoutSecs` | `INFERENCE_MANAGER_STOP_TIMEOUT_SECS` | `--stop-timeout-secs` | `10` |
+| Node display name | `name` | `INFERENCE_MANAGER_NAME` | `--name` | host hostname |
+| Node icon | `icon` | `INFERENCE_MANAGER_ICON` | `--icon` | `auto` |
+| Peer URLs | `peers` | `INFERENCE_MANAGER_PEERS` (comma-separated) | `--peer <URL>` (repeatable) | `[]` |
+
+Supported built-in SVG icons (embedded locally for zero-CDN offline operation): `apple`, `nvidia`, `amd`, `acer`, `intel`, `linux`, `server`. When set to `auto`, the icon is inferred from keywords in the node name, then from detected GPU vendor, falling back to `server`.
+
+## REST API Endpoints
+
+| Endpoint | Description |
+|---|---|
+| `GET /api/v1/health` | Liveness check (`status`, `version`, and `node` identity) |
+| `GET /api/v1/node` | This host's announced identity (`name`, `icon`, `iconUrl`) |
+| `GET /api/v1/icon` | Embedded `image/svg+xml` icon for this host |
+| `GET /api/v1/icons/{name}` | Embedded `image/svg+xml` icon by name (`apple`, `nvidia`, `amd`, `acer`, `intel`, `linux`, `server`) |
+| `GET /api/v1/peers` | Reachability, announced name, and icon URL for every configured peer |
+| `GET /api/v1/status` | Combined snapshot (`node`, model counts, loaded models, GPU/RAM/storage telemetry) |
+| `GET /api/v1/models` | Discovered models with metadata, `sizeBytes`, validation issues, and running state |
+| `GET /api/v1/telemetry` | Live GPU, host memory (buffers & cache), and model storage breakdown |
+| `GET /api/v1/validate` | Schema validation report for all discovered `inference.yaml` files |
+| `GET /api/v1/schema` | Embedded Draft 2020-12 `inference.schema.json` |
+| `POST /api/v1/models/{id}/start` | Start a model by directory id |
+| `POST /api/v1/models/{id}/stop` | Stop a running model by directory id |
+| `POST /api/v1/models/{id}/chat` | Non-streaming smoke-test chat against a running OpenAI-compatible model |
+| `GET /api/v1/ws` | Adaptive live WebSocket status stream |
+
 ## MCP Server Configuration
 
 `inference-manager serve` automatically mounts a Streamable HTTP MCP server at `/mcp` on port `1337`. Connect any Streamable HTTP MCP client (Claude Code, Codex, Cursor, etc.) with:
@@ -112,9 +157,11 @@ Exposed MCP tools:
 
 | Tool | Parameters | Description |
 |---|---|---|
-| `list_models` | — | List discovered models with `inference.yaml` metadata, validation issues, and running state |
-| `get_status` | — | Combined snapshot of running models, model counts, and live GPU/RAM telemetry |
-| `get_telemetry` | — | Detailed GPU(s) VRAM/utilization/temperature and host memory (including buffers & cache) |
+| `list_models` | — | List discovered models with `inference.yaml` metadata, `sizeBytes`, validation issues, and running state |
+| `get_status` | — | Combined snapshot of `node` identity, running models, model counts, and live GPU/RAM/storage telemetry |
+| `get_telemetry` | — | Detailed GPU(s) VRAM/utilization/temperature, host memory (including buffers & cache), and model storage breakdown |
+| `get_node` | — | Get this node's announced name, resolved icon, and icon URL |
+| `list_peers` | — | List configured peer `inference-manager` hosts with their announced identity and online status |
 | `validate_configs` | — | Validate all `inference.yaml` manifests against `inference.schema.json` |
 | `start_model` | `{ "id": "<model-dir>" }` | Start a model by directory id (enforces schema validity and port uniqueness) |
 | `stop_model` | `{ "id": "<model-dir>" }` | Stop a running model cleanly by directory id |

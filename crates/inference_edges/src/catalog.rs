@@ -74,30 +74,68 @@ impl ModelCatalog for FsModelCatalog {
             let dir_str = subdir.to_string_lossy().into_owned();
             let config_path_str = config_path.to_string_lossy().into_owned();
 
+            let size_bytes = directory_size_bytes(&subdir);
+
             let raw_yaml = match fs::read_to_string(&config_path) {
                 Ok(contents) => contents,
                 Err(err) => {
-                    models.push(ModelEntry::invalid(
-                        id,
-                        dir_str,
-                        config_path_str,
-                        vec![ValidationIssue::new(
-                            "$",
-                            format!("failed to read {CONFIG_FILE_NAME}: {err}"),
-                        )],
-                    ));
+                    models.push(
+                        ModelEntry::invalid(
+                            id,
+                            dir_str,
+                            config_path_str,
+                            vec![ValidationIssue::new(
+                                "$",
+                                format!("failed to read {CONFIG_FILE_NAME}: {err}"),
+                            )],
+                        )
+                        .with_size_bytes(size_bytes),
+                    );
                     continue;
                 }
             };
 
             match validate_inference_yaml(&raw_yaml) {
-                Ok(config) => models.push(ModelEntry::valid(id, dir_str, config_path_str, config)),
-                Err(issues) => {
-                    models.push(ModelEntry::invalid(id, dir_str, config_path_str, issues))
-                }
+                Ok(config) => models.push(
+                    ModelEntry::valid(id, dir_str, config_path_str, config)
+                        .with_size_bytes(size_bytes),
+                ),
+                Err(issues) => models.push(
+                    ModelEntry::invalid(id, dir_str, config_path_str, issues)
+                        .with_size_bytes(size_bytes),
+                ),
             }
         }
 
         Ok(models)
     }
+}
+
+/// Recursively sum file sizes inside `root` without following symlinks (preventing cycles).
+fn directory_size_bytes(root: &Path) -> u64 {
+    let mut total: u64 = 0;
+    let mut stack = vec![root.to_path_buf()];
+
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            let file_type = meta.file_type();
+            if file_type.is_symlink() {
+                continue;
+            }
+            if file_type.is_dir() {
+                stack.push(path);
+            } else if file_type.is_file() {
+                total = total.saturating_add(meta.len());
+            }
+        }
+    }
+
+    total
 }

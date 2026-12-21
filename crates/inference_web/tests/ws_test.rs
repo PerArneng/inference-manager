@@ -5,11 +5,11 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use inference_core::testing::{
-    FakeOpenAiChatClient, FakePortProbe, FakeProcessRunner, FakeSystemMonitor, ManualClock,
-    MemoryModelCatalog,
+    FakeOpenAiChatClient, FakePeerClient, FakePortProbe, FakeProcessRunner, FakeStorageMonitor,
+    FakeSystemMonitor, ManualClock, MemoryModelCatalog,
 };
 use inference_core::{Engine, EngineEdges};
-use inference_types::{GpuInfo, GpuVendor, MemoryInfo, ModelStatus};
+use inference_types::{DiskUsage, GpuInfo, GpuVendor, MemoryInfo, ModelStatus};
 use inference_web::{build_router, LiveSnapshot, FAST_INTERVAL_MS, STEADY_INTERVAL_MS};
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;
@@ -49,7 +49,9 @@ where
 #[tokio::test]
 async fn websocket_streams_adaptive_cadence_and_startup_transition() {
     let clock = Arc::new(ManualClock::new(1_700_000_000));
-    let catalog = Arc::new(MemoryModelCatalog::default().with_yaml("model-a", MODEL_A_YAML));
+    let gib = 1024u64 * 1024 * 1024;
+    let catalog =
+        Arc::new(MemoryModelCatalog::default().with_yaml_sized("model-a", MODEL_A_YAML, 16 * gib));
     let process_runner = Arc::new(FakeProcessRunner::new());
     let port_probe = Arc::new(FakePortProbe::unready());
     let system_monitor = Arc::new(FakeSystemMonitor::new(
@@ -80,8 +82,18 @@ async fn websocket_streams_adaptive_cadence_and_startup_transition() {
         catalog,
         process_runner,
         system_monitor,
+        storage_monitor: Arc::new(FakeStorageMonitor::new(DiskUsage {
+            path: "/srv/inference".to_string(),
+            total_bytes: 256 * gib,
+            used_bytes: 64 * gib,
+            available_bytes: 192 * gib,
+        })),
+        peer_client: Arc::new(FakePeerClient::new()),
         port_probe: Arc::clone(&port_probe) as _,
         chat_client: Arc::new(FakeOpenAiChatClient::new()),
+        node_name: "ws-host".to_string(),
+        node_icon: "auto".to_string(),
+        peers: Vec::new(),
     }));
 
     // Start model-a while port 7331 is not yet ready -> status is Starting.
@@ -109,7 +121,21 @@ async fn websocket_streams_adaptive_cadence_and_startup_transition() {
     assert_eq!(initial.interval_ms, FAST_INTERVAL_MS);
     assert_eq!(initial.status.starting_models, 1);
     assert_eq!(initial.status.running_models, 0);
+    assert_eq!(
+        initial.status.node.as_ref().map(|n| n.name.as_str()),
+        Some("ws-host")
+    );
+    assert_eq!(
+        initial
+            .status
+            .telemetry
+            .storage
+            .as_ref()
+            .map(|s| s.models_bytes),
+        Some(16 * gib)
+    );
     assert_eq!(initial.models.len(), 1);
+    assert_eq!(initial.models[0].size_bytes, 16 * gib);
     assert_eq!(initial.models[0].status, ModelStatus::Starting);
     assert_eq!(
         initial.models[0].process.as_ref().map(|p| p.ready),
